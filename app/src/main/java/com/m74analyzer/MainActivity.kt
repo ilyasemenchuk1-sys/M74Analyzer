@@ -97,6 +97,14 @@ private fun M74App(load: (Uri) -> Firmware?) {
                             Text("Различающихся байт: $changed")
                             Text("Размеры: ${a.size} / ${b.size} байт")
                             Text("Разница длины: ${b.size - a.size} байт")
+                            Text("Классификация изменений", color = accent)
+                            val metadataOffsets = (0 until common).filter { a[it] != b[it] && it in 0x8A0A9..0x8A0E8 }
+                            val otherOffsets = (0 until common).filter { a[it] != b[it] && it !in 0x8A0A9..0x8A0E8 }
+                            Text("Идентификационная область (строки даты/версии): ${metadataOffsets.size} байт")
+                            Text("Другие, пока не классифицированные области: ${otherOffsets.size} байт")
+                            Text("Первая прошивка: ${extractFirmwareMarkers(a)}")
+                            Text("Вторая прошивка: ${extractFirmwareMarkers(b)}")
+                            Text("Неклассифицированные отличия нельзя автоматически считать изменениями калибровок. Нужна карта формата ЭБУ и дополнительная проверка.", color = Color(0xFFFFC078), fontSize = 12.sp)
                             Text("Первые отличия:")
                             val offsets = (0 until common).filter { a[it] != b[it] }.take(20)
                             Text(if (offsets.isEmpty()) "В общей части отличий нет" else offsets.joinToString("\n") { i ->
@@ -110,6 +118,13 @@ private fun M74App(load: (Uri) -> Firmware?) {
             Text("Важно: программа пока только анализирует файлы. Она не определяет автоматически калибровки и не записывает прошивку в ЭБУ. Перед любыми изменениями сохраняйте оригинал.", color = Color(0xFFFFC078), fontSize = 12.sp)
         }
     }
+}
+
+private fun extractFirmwareMarkers(bytes: ByteArray): String {
+    val text = bytes.toString(Charsets.ISO_8859_1)
+    val date = Regex("\\d{2}-\\d{2}-\\d{4}").find(text)?.value ?: "дата не найдена"
+    val id = Regex("I\\d{3}[A-Z]{2}\\d{2}").find(text)?.value ?: "ID не найден"
+    return "$id • $date"
 }
 
 private fun crc32(bytes: ByteArray): String = CRC32().apply { update(bytes) }.value.toString(16).uppercase().padStart(8, '0')
