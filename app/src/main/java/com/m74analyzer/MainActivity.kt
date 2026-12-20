@@ -84,6 +84,13 @@ private fun M74App(load: (Uri) -> Firmware?) {
                 }
                 Card(colors = CardDefaults.cardColors(containerColor = panel)) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("СТРУКТУРА ФАЙЛА", color = accent)
+                        Text(structureReport(first!!.bytes), fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 16.sp)
+                        Text("Это статистика содержимого блоков по 256 байт, а не карта калибровок. Для определения назначения нужны проверенные адреса и описание формата M74.", color = Color(0xFFFFC078), fontSize = 12.sp)
+                    }
+                }
+                Card(colors = CardDefaults.cardColors(containerColor = panel)) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("СРАВНЕНИЕ ПРОШИВОК", color = accent)
                         Text(second?.let { it.name } ?: "Второй файл не выбран")
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -137,4 +144,39 @@ private fun hexDump(bytes: ByteArray): String {
         val ascii = chunk.joinToString("") { val v = it.toInt() and 255; if (v in 32..126) v.toChar().toString() else "." }
         "%08X  %s  %s".format(offset, hex, ascii)
     }.joinToString("\n")
+}
+
+private fun structureReport(bytes: ByteArray): String {
+    if (bytes.isEmpty()) return "Файл пуст"
+    val blockSize = 256
+    val blocks = bytes.indices.step(blockSize).map { start ->
+        val end = minOf(start + blockSize, bytes.size)
+        val part = bytes.copyOfRange(start, end)
+        val nonFill = part.count { (it.toInt() and 255) != 0 && (it.toInt() and 255) != 255 }
+        val distinct = part.map { it.toInt() and 255 }.toSet().size
+        val counts = IntArray(256)
+        part.forEach { counts[it.toInt() and 255]++ }
+        val entropy = counts.filter { it > 0 }.sumOf { count ->
+            val p = count.toDouble() / part.size
+            -p * (kotlin.math.ln(p) / kotlin.math.ln(2.0))
+        }
+        Triple(start, nonFill * 100 / part.size, Pair(distinct, entropy))
+    }
+    val nonEmpty = blocks.count { it.second > 10 }
+    val varied = blocks.filter { it.second > 50 && it.third.first > 32 }
+        .sortedByDescending { it.third.second }.take(8)
+    val out = StringBuilder()
+    out.append("Размер: ").append(bytes.size).append(" байт\n")
+    out.append("Блоков по 256 байт: ").append(blocks.size).append("\n")
+    out.append("Блоков с содержимым (>10%): ").append(nonEmpty).append("\n")
+    out.append("Участки с разнообразными данными:\n")
+    if (varied.isEmpty()) out.append("Не выделены статистическим фильтром")
+    else varied.forEach { b ->
+        out.append("%08X".format(b.first))
+            .append("  заполнено ").append(b.second).append("%")
+            .append("  уникальных ").append(b.third.first)
+            .append("  энтропия ").append("%.2f".format(java.util.Locale.US, b.third.second))
+            .append("\n")
+    }
+    return out.toString().trimEnd()
 }
