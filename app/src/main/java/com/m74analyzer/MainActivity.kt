@@ -59,7 +59,7 @@ private fun M74App(load: (Uri) -> Firmware?) {
     MaterialTheme(colorScheme = darkColorScheme(primary = accent, background = bg, surface = panel)) {
         Column(Modifier.fillMaxSize().background(bg).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("M74 ANALYZER", color = accent, fontSize = 25.sp)
-            Text("Анализатор BIN • версия 1.0", color = Color.LightGray)
+            Text("Анализатор BIN • версия 1.3", color = Color.LightGray)
             Card(colors = CardDefaults.cardColors(containerColor = panel)) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("ФАЙЛ ПРОШИВКИ", color = accent)
@@ -87,6 +87,13 @@ private fun M74App(load: (Uri) -> Firmware?) {
                         Text("СТРУКТУРА ФАЙЛА", color = accent)
                         Text(structureReport(first!!.bytes), fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 16.sp)
                         Text("Это статистика содержимого блоков по 256 байт, а не карта калибровок. Для определения назначения нужны проверенные адреса и описание формата M74.", color = Color(0xFFFFC078), fontSize = 12.sp)
+                    }
+                }
+                Card(colors = CardDefaults.cardColors(containerColor = panel)) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("ПОИСК ПОСЛЕДОВАТЕЛЬНОСТЕЙ 32-БИТНЫХ ЗНАЧЕНИЙ", color = accent)
+                        Text(pointerSequenceReport(first!!.bytes), fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 16.sp)
+                        Text("Поиск выявляет повторяющиеся арифметические последовательности в 32-битных словах. Это могут быть адреса, числа или машинные данные; назначение автоматически не определяется.", color = Color(0xFFFFC078), fontSize = 12.sp)
                     }
                 }
                 Card(colors = CardDefaults.cardColors(containerColor = panel)) {
@@ -179,4 +186,54 @@ private fun structureReport(bytes: ByteArray): String {
             .append("\n")
     }
     return out.toString().trimEnd()
+}
+
+private fun pointerSequenceReport(bytes: ByteArray): String {
+    if (bytes.size < 16) return "Недостаточно данных"
+    data class Run(val offset: Int, val bigEndian: Boolean, val step: Long, val count: Int, val first: Long)
+    val runs = mutableListOf<Run>()
+    for (big in listOf(true, false)) {
+        for (start in 0..minOf(3, bytes.size - 16)) {
+            var i = start
+            while (i + 16 <= bytes.size) {
+                fun word(pos: Int): Long {
+                    var value = 0L
+                    for (j in 0..3) {
+                        val index = if (big) pos + j else pos + 3 - j
+                        value = (value shl 8) or (bytes[index].toLong() and 255L)
+                    }
+                    return value
+                }
+                val first = word(i)
+                val second = word(i + 4)
+                val step = second - first
+                if (step <= 0L || step > 0x1000000L) {
+                    i += 4
+                    continue
+                }
+                var count = 2
+                var previous = second
+                var pos = i + 8
+                while (pos + 4 <= bytes.size && count < 64) {
+                    val current = word(pos)
+                    if (current - previous != step) break
+                    count++
+                    previous = current
+                    pos += 4
+                }
+                if (count >= 4) {
+                    runs.add(Run(i, big, step, count, first))
+                    i += count * 4
+                } else i += 4
+            }
+        }
+    }
+    val unique = runs.distinctBy { "${it.offset}:${it.bigEndian}:${it.step}:${it.count}" }
+        .sortedWith(compareByDescending<Run> { it.count }.thenBy { it.offset }).take(12)
+    if (unique.isEmpty()) return "Длинные последовательности не найдены"
+    return unique.joinToString("\n") { r ->
+        "%08X  %s  шаг +%X  элементов %d  первое %08X".format(
+            r.offset, if (r.bigEndian) "BE" else "LE", r.step, r.count, r.first
+        )
+    }
 }
