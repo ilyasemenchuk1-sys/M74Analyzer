@@ -1,0 +1,125 @@
+package com.m74analyzer
+
+import android.net.Uri
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import java.security.MessageDigest
+import java.util.zip.CRC32
+
+private data class Firmware(val name: String, val bytes: ByteArray)
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent { M74App { uri -> readFirmware(uri) } }
+    }
+
+    private fun readFirmware(uri: Uri): Firmware? = try {
+        val name = contentResolver.query(uri, null, null, null, null)?.use { c ->
+            val i = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+            if (c.moveToFirst() && i >= 0) c.getString(i) else "firmware.bin"
+        } ?: "firmware.bin"
+        val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
+        Firmware(name, bytes)
+    } catch (_: Exception) { null }
+}
+
+@Composable
+private fun M74App(load: (Uri) -> Firmware?) {
+    var first by remember { mutableStateOf<Firmware?>(null) }
+    var second by remember { mutableStateOf<Firmware?>(null) }
+    var status by remember { mutableStateOf("Загрузите BIN-файл для начала анализа") }
+    var showSecond by remember { mutableStateOf(false) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            val fw = load(uri)
+            if (fw != null) {
+                if (showSecond) second = fw else { first = fw; second = null }
+                status = "Файл загружен: ${fw.name}"
+            } else status = "Не удалось прочитать файл"
+        }
+    }
+    val bg = Color(0xFF10151D)
+    val panel = Color(0xFF1B2430)
+    val accent = Color(0xFF35C7A1)
+    MaterialTheme(colorScheme = darkColorScheme(primary = accent, background = bg, surface = panel)) {
+        Column(Modifier.fillMaxSize().background(bg).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("M74 ANALYZER", color = accent, fontSize = 25.sp)
+            Text("Анализатор BIN • версия 1.0", color = Color.LightGray)
+            Card(colors = CardDefaults.cardColors(containerColor = panel)) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("ФАЙЛ ПРОШИВКИ", color = accent)
+                    Text(first?.let { it.name } ?: "Не выбран")
+                    Text(first?.let { "Размер: ${it.bytes.size} байт" } ?: "")
+                    Button(onClick = { showSecond = false; picker.launch(arrayOf("*/*")) }) { Text("Открыть BIN") }
+                }
+            }
+            if (first != null) {
+                Card(colors = CardDefaults.cardColors(containerColor = panel)) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("КОНТРОЛЬНЫЕ ДАННЫЕ", color = accent)
+                        Text("CRC32: ${crc32(first!!.bytes)}", fontFamily = FontFamily.Monospace)
+                        Text("SHA-256: ${sha256(first!!.bytes)}", fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                    }
+                }
+                Card(colors = CardDefaults.cardColors(containerColor = panel)) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("HEX-ПРОСМОТР (первые 256 байт)", color = accent)
+                        Text(hexDump(first!!.bytes), fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 15.sp)
+                    }
+                }
+                Card(colors = CardDefaults.cardColors(containerColor = panel)) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("СРАВНЕНИЕ ПРОШИВОК", color = accent)
+                        Text(second?.let { it.name } ?: "Второй файл не выбран")
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = { showSecond = true; picker.launch(arrayOf("*/*")) }) { Text("Выбрать второй BIN") }
+                            OutlinedButton(onClick = { second = null }) { Text("Сброс") }
+                        }
+                        if (second != null) {
+                            val a = first!!.bytes; val b = second!!.bytes
+                            val common = minOf(a.size, b.size)
+                            val changed = (0 until common).count { a[it] != b[it] }
+                            Text("Различающихся байт: $changed")
+                            Text("Размеры: ${a.size} / ${b.size} байт")
+                            Text("Разница длины: ${b.size - a.size} байт")
+                            Text("Первые отличия:")
+                            val offsets = (0 until common).filter { a[it] != b[it] }.take(20)
+                            Text(if (offsets.isEmpty()) "В общей части отличий нет" else offsets.joinToString("\n") { i ->
+                                "%08X: %02X → %02X".format(i, a[i].toInt() and 255, b[i].toInt() and 255)
+                            }, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+            Text(status, color = Color.LightGray, fontSize = 12.sp)
+            Text("Важно: программа пока только анализирует файлы. Она не определяет автоматически калибровки и не записывает прошивку в ЭБУ. Перед любыми изменениями сохраняйте оригинал.", color = Color(0xFFFFC078), fontSize = 12.sp)
+        }
+    }
+}
+
+private fun crc32(bytes: ByteArray): String = CRC32().apply { update(bytes) }.value.toString(16).uppercase().padStart(8, '0')
+private fun sha256(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+private fun hexDump(bytes: ByteArray): String {
+    if (bytes.isEmpty()) return "Файл пуст"
+    return bytes.take(256).toList().chunked(16).mapIndexed { row, chunk ->
+        val offset = row * 16
+        val hex = chunk.joinToString(" ") { "%02X".format(it.toInt() and 255) }.padEnd(47)
+        val ascii = chunk.joinToString("") { val v = it.toInt() and 255; if (v in 32..126) v.toChar().toString() else "." }
+        "%08X  %s  %s".format(offset, hex, ascii)
+    }.joinToString("\n")
+}
