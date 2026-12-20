@@ -190,50 +190,76 @@ private fun structureReport(bytes: ByteArray): String {
 
 private fun pointerSequenceReport(bytes: ByteArray): String {
     if (bytes.size < 16) return "Недостаточно данных"
-    data class Run(val offset: Int, val bigEndian: Boolean, val step: Long, val count: Int, val first: Long)
+    data class Run(
+        val offset: Int,
+        val endOffset: Int,
+        val bigEndian: Boolean,
+        val step: Long,
+        val count: Int,
+        val first: Long
+    )
     val runs = mutableListOf<Run>()
+
+    // Проверяем только выровненные 32-битные слова: 0, 4, 8...
     for (big in listOf(true, false)) {
-        for (start in 0..minOf(3, bytes.size - 16)) {
-            var i = start
-            while (i + 16 <= bytes.size) {
-                fun word(pos: Int): Long {
-                    var value = 0L
-                    for (j in 0..3) {
-                        val index = if (big) pos + j else pos + 3 - j
-                        value = (value shl 8) or (bytes[index].toLong() and 255L)
-                    }
-                    return value
+        var offset = 0
+        while (offset + 16 <= bytes.size) {
+            fun word(pos: Int): Long {
+                var value = 0L
+                for (j in 0..3) {
+                    val index = if (big) pos + j else pos + 3 - j
+                    value = (value shl 8) or (bytes[index].toLong() and 255L)
                 }
-                val first = word(i)
-                val second = word(i + 4)
-                val step = second - first
-                if (step <= 0L || step > 0x1000000L) {
-                    i += 4
-                    continue
-                }
-                var count = 2
-                var previous = second
-                var pos = i + 8
-                while (pos + 4 <= bytes.size && count < 64) {
-                    val current = word(pos)
-                    if (current - previous != step) break
-                    count++
-                    previous = current
-                    pos += 4
-                }
-                if (count >= 4) {
-                    runs.add(Run(i, big, step, count, first))
-                    i += count * 4
-                } else i += 4
+                return value
+            }
+            val first = word(offset)
+            val second = word(offset + 4)
+            val step = second - first
+            if (step <= 0L || step > 0x1000000L) {
+                offset += 4
+                continue
+            }
+            var count = 2
+            var previous = second
+            var pos = offset + 8
+            while (pos + 4 <= bytes.size && count < 64) {
+                val current = word(pos)
+                if (current - previous != step) break
+                count++
+                previous = current
+                pos += 4
+            }
+            if (count >= 4) {
+                runs.add(Run(offset, offset + count * 4 - 1, big, step, count, first))
+                offset += count * 4
+            } else {
+                offset += 4
             }
         }
     }
-    val unique = runs.distinctBy { "${it.offset}:${it.bigEndian}:${it.step}:${it.count}" }
-        .sortedWith(compareByDescending<Run> { it.count }.thenBy { it.offset }).take(12)
-    if (unique.isEmpty()) return "Длинные последовательности не найдены"
-    return unique.joinToString("\n") { r ->
-        "%08X  %s  шаг +%X  элементов %d  первое %08X".format(
-            r.offset, if (r.bigEndian) "BE" else "LE", r.step, r.count, r.first
-        )
+
+    // Группируем одинаковые диапазоны байтов, найденные в разных endian-порядках.
+    val grouped = runs.groupBy { Pair(it.offset, it.endOffset) }
+        .values
+        .map { group -> group.sortedBy { it.step }.take(2) }
+        .sortedWith(compareByDescending<List<Run>> { it.first().count }.thenBy { it.first().offset })
+        .take(12)
+
+    if (grouped.isEmpty()) return "Выровненные последовательности не найдены"
+    val out = StringBuilder()
+    grouped.forEach { group ->
+        val sample = group.first()
+        out.append("%08X-%08X  ".format(sample.offset, sample.endOffset))
+            .append(sample.count).append(" слов; ")
+        out.append(group.joinToString(" / ") { r ->
+            (if (r.bigEndian) "BE" else "LE") + " шаг +%X первое %08X".format(r.step, r.first)
+        })
+        out.append("\nHEX: ")
+        val previewEnd = minOf(sample.offset + 32, bytes.size)
+        out.append((sample.offset until previewEnd).joinToString(" ") {
+            "%02X".format(bytes[it].toInt() and 255)
+        })
+        out.append("\n")
     }
+    return out.toString().trimEnd()
 }
