@@ -59,7 +59,7 @@ private fun M74App(load: (Uri) -> Firmware?) {
     MaterialTheme(colorScheme = darkColorScheme(primary = accent, background = bg, surface = panel)) {
         Column(Modifier.fillMaxSize().background(bg).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("M74 ANALYZER", color = accent, fontSize = 25.sp)
-            Text("Анализатор BIN • версия 1.3", color = Color.LightGray)
+            Text("Анализатор BIN • версия 1.5", color = Color.LightGray)
             Card(colors = CardDefaults.cardColors(containerColor = panel)) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("ФАЙЛ ПРОШИВКИ", color = accent)
@@ -94,6 +94,13 @@ private fun M74App(load: (Uri) -> Firmware?) {
                         Text("ПОИСК ПОСЛЕДОВАТЕЛЬНОСТЕЙ 32-БИТНЫХ ЗНАЧЕНИЙ", color = accent)
                         Text(pointerSequenceReport(first!!.bytes), fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 16.sp)
                         Text("Поиск выявляет повторяющиеся арифметические последовательности в 32-битных словах. Это могут быть адреса, числа или машинные данные; назначение автоматически не определяется.", color = Color(0xFFFFC078), fontSize = 12.sp)
+                    }
+                }
+                Card(colors = CardDefaults.cardColors(containerColor = panel)) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("ПОВТОРЯЮЩИЕСЯ ШАБЛОНЫ", color = accent)
+                        Text(repeatingPatternReport(first!!.bytes), fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 16.sp)
+                        Text("Повтор шаблона показывает регулярность байтов, но сам по себе не доказывает наличие таблицы калибровок или указателей.", color = Color(0xFFFFC078), fontSize = 12.sp)
                     }
                 }
                 Card(colors = CardDefaults.cardColors(containerColor = panel)) {
@@ -190,17 +197,9 @@ private fun structureReport(bytes: ByteArray): String {
 
 private fun pointerSequenceReport(bytes: ByteArray): String {
     if (bytes.size < 16) return "Недостаточно данных"
-    data class Run(
-        val offset: Int,
-        val endOffset: Int,
-        val bigEndian: Boolean,
-        val step: Long,
-        val count: Int,
-        val first: Long
-    )
+    data class Run(val start: Int, val end: Int, val be: Boolean, val step: Long, val count: Int, val first: Long)
+    data class Region(val start: Int, val end: Int, val runs: List<Run>)
     val runs = mutableListOf<Run>()
-
-    // Проверяем только выровненные 32-битные слова: 0, 4, 8...
     for (big in listOf(true, false)) {
         var offset = 0
         while (offset + 16 <= bytes.size) {
@@ -215,10 +214,7 @@ private fun pointerSequenceReport(bytes: ByteArray): String {
             val first = word(offset)
             val second = word(offset + 4)
             val step = second - first
-            if (step <= 0L || step > 0x1000000L) {
-                offset += 4
-                continue
-            }
+            if (step <= 0L || step > 0x1000000L) { offset += 4; continue }
             var count = 2
             var previous = second
             var pos = offset + 8
@@ -232,34 +228,72 @@ private fun pointerSequenceReport(bytes: ByteArray): String {
             if (count >= 4) {
                 runs.add(Run(offset, offset + count * 4 - 1, big, step, count, first))
                 offset += count * 4
-            } else {
-                offset += 4
-            }
+            } else offset += 4
         }
     }
-
-    // Группируем одинаковые диапазоны байтов, найденные в разных endian-порядках.
-    val grouped = runs.groupBy { Pair(it.offset, it.endOffset) }
-        .values
-        .map { group -> group.sortedBy { it.step }.take(2) }
-        .sortedWith(compareByDescending<List<Run>> { it.first().count }.thenBy { it.first().offset })
-        .take(12)
-
-    if (grouped.isEmpty()) return "Выровненные последовательности не найдены"
+    val merged = mutableListOf<Region>()
+    for (run in runs.sortedBy { it.start }) {
+        val last = merged.lastOrNull()
+        if (last != null && run.start <= last.end) {
+            merged[merged.lastIndex] = Region(last.start, maxOf(last.end, run.end), last.runs + run)
+        } else merged.add(Region(run.start, run.end, listOf(run)))
+    }
+    if (merged.isEmpty()) return "Выровненные последовательности не найдены"
     val out = StringBuilder()
-    grouped.forEach { group ->
-        val sample = group.first()
-        out.append("%08X-%08X  ".format(sample.offset, sample.endOffset))
-            .append(sample.count).append(" слов; ")
-        out.append(group.joinToString(" / ") { r ->
-            (if (r.bigEndian) "BE" else "LE") + " шаг +%X первое %08X".format(r.step, r.first)
-        })
-        out.append("\nHEX: ")
-        val previewEnd = minOf(sample.offset + 32, bytes.size)
-        out.append((sample.offset until previewEnd).joinToString(" ") {
-            "%02X".format(bytes[it].toInt() and 255)
-        })
-        out.append("\n")
+    merged.sortedByDescending { it.end - it.start }.take(10).forEach { region ->
+        val interpretations = region.runs.distinctBy { "\${it.be}:\${it.step}:\${it.count}" }
+            .take(4).joinToString(" / ") { r ->
+                (if (r.be) "BE" else "LE") + " шаг +%X (%d слов)".format(r.step, r.count)
+            }
+        out.append("%08X-%08X  ".format(region.start, region.end))
+            .append("\${(region.end - region.start + 1) / 4} слов\n")
+            .append(interpretations)
+            .append("\nHEX всего участка:\n")
+        var pos = region.start
+        while (pos <= region.end) {
+            val end = minOf(pos + 16, region.end + 1)
+            out.append("%08X  ".format(pos))
+            out.append((pos until end).joinToString(" ") { "%02X".format(bytes[it].toInt() and 255) })
+            out.append("\n")
+            pos = end
+        }
+        out.append("Назначение не подтверждено: возможны адреса, данные или код.\n\n")
     }
     return out.toString().trimEnd()
+}
+
+private fun repeatingPatternReport(bytes: ByteArray): String {
+    if (bytes.size < 32) return "Недостаточно данных"
+    data class Pattern(val period: Int, val start: Int, val end: Int, val repeats: Int, val sample: String)
+    val found = mutableListOf<Pattern>()
+    for (period in 2..16) {
+        var pos = 0
+        while (pos + period * 8 <= bytes.size) {
+            val distinct = (0 until period).map { bytes[pos + it] }.toSet().size
+            if (distinct < 2) { pos++; continue }
+            var repeats = 1
+            while (pos + (repeats + 1) * period <= bytes.size && repeats < 128) {
+                var same = true
+                for (j in 0 until period) {
+                    if (bytes[pos + j] != bytes[pos + repeats * period + j]) { same = false; break }
+                }
+                if (!same) break
+                repeats++
+            }
+            if (repeats >= 8) {
+                val sample = (0 until period).joinToString(" ") { "%02X".format(bytes[pos + it].toInt() and 255) }
+                found.add(Pattern(period, pos, pos + repeats * period - 1, repeats, sample))
+                pos += repeats * period
+            } else pos++
+        }
+    }
+    val unique = found.distinctBy { "\${it.period}:\${it.start}:\${it.end}" }
+        .sortedWith(compareByDescending<Pattern> { it.repeats * it.period }.thenBy { it.start })
+        .take(8)
+    if (unique.isEmpty()) return "Длинные повторяющиеся шаблоны не найдены"
+    return unique.joinToString("\n") { p ->
+        "%08X-%08X  период %d байт  повторов %d  шаблон %s".format(
+            p.start, p.end, p.period, p.repeats, p.sample
+        )
+    }
 }
