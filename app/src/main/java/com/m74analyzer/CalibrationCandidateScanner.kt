@@ -219,13 +219,13 @@ internal fun CalibrationCandidateCard(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(enabled = selected > 0, onClick = {
                         selected--
-                        candidates.getOrNull(selected - 1)?.let {
+                        candidates.getOrNull(selected)?.let {
                             displayWidth = it.width; displayDimension = it.dimension; bigEndian = it.bigEndian
                         }
                     }) { Text("Предыдущий") }
                     Button(enabled = selected < candidates.lastIndex, onClick = {
                         selected++
-                        candidates.getOrNull(selected + 1)?.let {
+                        candidates.getOrNull(selected)?.let {
                             displayWidth = it.width; displayDimension = it.dimension; bigEndian = it.bigEndian
                         }
                     }) { Text("Следующий") }
