@@ -328,12 +328,14 @@ internal fun CalibrationCandidateCard(
 
     val candidate = candidates.getOrNull(selected)
     val matrix = candidate?.let { readMatrix(bytes, it.offset, displayWidth, displayDimension, bigEndian) }
-    val matchedCandidate = candidate?.let { current ->
-        secondBytes?.let { other ->
-            scanCalibrationCandidates(other)
-                .filter { it.width == current.width && it.dimension == current.dimension && it.bigEndian == current.bigEndian }
-                .minByOrNull { abs(it.offset - current.offset) }
-                ?.takeIf { abs(it.offset - current.offset) <= max(current.byteCount, 256) }
+    val matchedCandidate = remember(candidate, secondBytes) {
+        candidate?.let { current ->
+            secondBytes?.let { other ->
+                scanCalibrationCandidates(other)
+                    .filter { it.width == current.width && it.dimension == current.dimension && it.bigEndian == current.bigEndian }
+                    .minByOrNull { abs(it.offset - current.offset) }
+                    ?.takeIf { abs(it.offset - current.offset) <= max(current.byteCount, 256) }
+            }
         }
     }
     val comparison = matchedCandidate?.let { match ->
