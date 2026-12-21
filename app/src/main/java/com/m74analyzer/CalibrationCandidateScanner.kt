@@ -17,6 +17,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -31,6 +32,9 @@ import java.security.MessageDigest
 import java.util.zip.CRC32
 import kotlin.math.abs
 import kotlin.math.max
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private data class MapCandidate(
     val offset: Int,
@@ -638,6 +642,8 @@ internal fun CalibrationCandidateCard(
     var displayWidth by remember(bytes) { mutableIntStateOf(1) }
     var displayDimension by remember(bytes) { mutableIntStateOf(8) }
     var bigEndian by remember(bytes) { mutableStateOf(false) }
+    var scanning by remember(bytes, secondBytes) { mutableStateOf(false) }
+    val scanScope = rememberCoroutineScope()
 
     val candidate = candidates.getOrNull(selected)
     val matrix = candidate?.let { readMatrix(bytes, it.offset, displayWidth, displayDimension, bigEndian) }
@@ -667,17 +673,24 @@ internal fun CalibrationCandidateCard(
                 "Поиск матриц 8×8 и 16×16: 8/16 бит, LE/BE. Оценка — эвристика, не вероятность и не подтверждение карты.",
                 color = Color(0xFFFFC078), fontSize = 11.sp
             )
-            Button(onClick = {
-                candidates = scanCalibrationCandidates(bytes)
-                selected = 0
-                candidate?.let { }
-                candidates.firstOrNull()?.let {
-                    displayWidth = it.width
-                    displayDimension = it.dimension
-                    bigEndian = it.bigEndian
+            Button(enabled = !scanning, onClick = {
+                scanning = true
+                report = "Идёт поиск матриц…"
+                scanScope.launch {
+                    val result = withContext(Dispatchers.Default) {
+                        scanCalibrationCandidates(bytes) to candidateReport(bytes, secondBytes)
+                    }
+                    candidates = result.first
+                    selected = 0
+                    result.first.firstOrNull()?.let {
+                        displayWidth = it.width
+                        displayDimension = it.dimension
+                        bigEndian = it.bigEndian
+                    }
+                    report = result.second
+                    scanning = false
                 }
-                report = candidateReport(bytes, secondBytes)
-            }) { Text("Найти и показать кандидаты") }
+            }) { Text(if (scanning) "Сканирование…" else "Найти и показать кандидаты") }
             report?.let { Text(it, fontFamily = FontFamily.Monospace, fontSize = 10.sp, lineHeight = 15.sp) }
 
             if (candidates.isNotEmpty()) {
