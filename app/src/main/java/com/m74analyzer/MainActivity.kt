@@ -245,7 +245,7 @@ private fun RawDataViewer(bytes: ByteArray, panel: Color, accent: Color) {
                 OutlinedButton(onClick = { signed = !signed }) { Text(if (signed) "Со знаком" else "Без знака") }
             }
             if (start == null) {
-                Text("Введи корректное смещение внутри файла (0–\${(bytes.size - 1).coerceAtLeast(0).toString(16).uppercase()}).")
+                Text("Введи корректное смещение внутри файла (0–$(bytes.size - 1).coerceAtLeast(0).toString(16).uppercase()}).")
             } else {
                 Text("Диапазон: %08X–%08X".format(start, (start + values.size * width - 1).coerceAtMost(bytes.lastIndex)), fontFamily = FontFamily.Monospace)
                 Text(values.mapIndexed { i, v -> "%02d  %08X  %d".format(i, start + i * width, v) }.joinToString("\n"), fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 15.sp)
@@ -502,9 +502,9 @@ private fun BatchFirmwareCard(files: List<Firmware>, panel: Color, accent: Color
             Button(onClick = onPick) { Text("Загрузить несколько BIN") }
             if (files.isEmpty()) Text("Файлы не добавлены.", color = Color.LightGray)
             else {
-                Text("Файлов: \${files.size} • сравнений: \${files.size * (files.size - 1) / 2}", color = accent)
+                Text("Файлов: $files.size} • сравнений: $files.size * (files.size - 1) / 2}", color = accent)
                 files.forEachIndexed { i, fw ->
-                    Text("\${i + 1}. \${fw.name} • \${fw.bytes.size} байт • CRC32 \${crc32(fw.bytes)}", fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                    Text("$i + 1}. $fw.name} • $fw.bytes.size} байт • CRC32 $crc32(fw.bytes)}", fontSize = 11.sp, fontFamily = FontFamily.Monospace)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = { report = buildBatchReport(files) }) { Text("Сравнить весь пакет") }
@@ -601,10 +601,10 @@ private fun buildContextWindowReport(first: Firmware, second: Firmware, aOffset:
     }
     return buildString {
         appendLine("КОНТЕКСТНЫЙ ОТЧЁТ")
-        appendLine("\${first.name}: центр 0x%06X, окно 0x%06X..0x%06X".format(aOffset, aStart, aStart + a.size - 1))
-        appendLine("\${second.name}: центр 0x%06X, окно 0x%06X..0x%06X".format(bOffset, bStart, bStart + b.size - 1))
+        appendLine("$first.name}: центр 0x%06X, окно 0x%06X..0x%06X".format(aOffset, aStart, aStart + a.size - 1))
+        appendLine("$second.name}: центр 0x%06X, окно 0x%06X..0x%06X".format(bOffset, bStart, bStart + b.size - 1))
         appendLine("Сопоставлено по относительному смещению: $common байт")
-        appendLine("Различий: $changed; совпало: \${common - changed}; самая длинная серия совпадений: $longest байт")
+        appendLine("Различий: $changed; совпало: $common - changed}; самая длинная серия совпадений: $longest байт")
         appendLine()
         appendLine("ПЕРВЫЙ BIN"); append(dump(a, aStart))
         appendLine(); appendLine("ВТОРОЙ BIN"); append(dump(b, bStart))
