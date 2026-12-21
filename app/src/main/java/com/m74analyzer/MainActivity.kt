@@ -59,6 +59,7 @@ private fun M74App(load: (Uri) -> Firmware?) {
     MaterialTheme(colorScheme = darkColorScheme(primary = accent, background = bg, surface = panel)) {
         Column(Modifier.fillMaxSize().background(bg).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("M74 ANALYZER", color = accent, fontSize = 25.sp)
+            ElmDiagnostics()
             Text("Анализатор BIN • версия 1.6", color = Color.LightGray)
             Card(colors = CardDefaults.cardColors(containerColor = panel)) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
