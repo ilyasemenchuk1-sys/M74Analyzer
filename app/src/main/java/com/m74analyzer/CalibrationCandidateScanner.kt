@@ -1,5 +1,7 @@
 package com.m74analyzer
 
+import android.content.Intent
+
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -24,6 +26,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalContext
+import java.security.MessageDigest
+import java.util.zip.CRC32
 import kotlin.math.abs
 import kotlin.math.max
 
@@ -153,6 +158,79 @@ private fun candidateReport(first: ByteArray, second: ByteArray?): String {
     }.trimEnd()
 }
 
+
+private fun buildCandidateAnalysisReport(
+    first: ByteArray,
+    second: ByteArray?,
+    secondName: String?,
+    candidates: List<MapCandidate>
+): String {
+    fun crc(bytes: ByteArray) = CRC32().apply { update(bytes) }.value.toString(16).uppercase().padStart(8, '0')
+    fun sha(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes)
+        .joinToString("") { "%02x".format(it) }
+    fun markers(bytes: ByteArray): String {
+        val content = bytes.toString(Charsets.ISO_8859_1)
+        val id = Regex("I\\d{3}[A-Z]{2}\\d{2}").find(content)?.value ?: "не найден"
+        val date = Regex("\\d{2}-\\d{2}-\\d{4}").find(content)?.value ?: "не найдена"
+        return "${id}; дата ${date}"
+    }
+    val otherCandidates = second?.let { scanCalibrationCandidates(it) }.orEmpty()
+    val common = second?.let { minOf(first.size, it.size) } ?: 0
+    val changedBytes = second?.let { b -> (0 until common).count { first[it] != b[it] } }
+    return buildString {
+        appendLine("M74 ANALYZER — ОТЧЁТ АНАЛИЗА BIN")
+        appendLine("Дата формирования: ${java.time.LocalDateTime.now()}")
+        appendLine()
+        appendLine("ПЕРВАЯ ПРОШИВКА")
+        appendLine("Размер: ${first.size} байт")
+        appendLine("CRC32: ${crc(first)}")
+        appendLine("SHA-256: ${sha(first)}")
+        appendLine("Маркеры: ${markers(first)}")
+        appendLine()
+        if (second != null) {
+            appendLine("ВТОРАЯ ПРОШИВКА: ${secondName ?: "second.bin"}")
+            appendLine("Размер: ${second.size} байт")
+            appendLine("CRC32: ${crc(second)}")
+            appendLine("SHA-256: ${sha(second)}")
+            appendLine("Маркеры: ${markers(second)}")
+            appendLine("Различающихся байт в общей области: $changedBytes из $common")
+            appendLine("Разница размера: ${second.size - first.size} байт")
+            appendLine("Кандидатов во второй прошивке: ${otherCandidates.size}")
+            appendLine()
+        }
+        appendLine("НАЙДЕННЫЕ КАНДИДАТЫ ПЕРВОЙ ПРОШИВКИ: ${candidates.size}")
+        candidates.forEachIndexed { index, item ->
+            appendLine("%02d  смещение 0x%06X  %dx%d  %d бит  %s  score %.3f  горизонталь %.3f  вертикаль %.3f  P5..P95 %d..%d".format(
+                index + 1, item.offset, item.dimension, item.dimension, item.width * 8,
+                if (item.bigEndian) "BE" else "LE", item.score, item.horizontal,
+                item.vertical, item.low, item.high
+            ))
+        }
+        if (second != null) {
+            appendLine()
+            appendLine("СОПОСТАВЛЕНИЕ ПОХОЖИХ КАНДИДАТОВ")
+            candidates.forEach { a ->
+                val match = otherCandidates.filter {
+                    it.width == a.width && it.dimension == a.dimension && it.bigEndian == a.bigEndian
+                }.minByOrNull { abs(it.offset - a.offset) }
+                    ?.takeIf { abs(it.offset - a.offset) <= max(a.byteCount, 256) }
+                appendLine(if (match == null) {
+                    "0x%06X — соответствие не найдено".format(a.offset)
+                } else {
+                    "0x%06X → 0x%06X; score %.3f → %.3f".format(
+                        a.offset, match.offset, a.score, match.score
+                    )
+                })
+            }
+        }
+        appendLine()
+        appendLine("ОГРАНИЧЕНИЯ")
+        appendLine("Кандидаты найдены статистической эвристикой. Score не является вероятностью.")
+        appendLine("Размерность, адрес и сходство данных не подтверждают назначение таблицы.")
+        appendLine("Значения не пересчитаны в физические единицы. Отчёт не изменяет BIN и не является готовой калибровкой.")
+    }
+}
+
 private fun readMatrix(bytes: ByteArray, offset: Int, width: Int, dimension: Int, bigEndian: Boolean): IntArray? {
     val count = width * dimension * dimension
     if (offset < 0 || offset + count > bytes.size) return null
@@ -175,8 +253,10 @@ internal fun CalibrationCandidateCard(
     bytes: ByteArray,
     panel: Color,
     accent: Color,
-    secondBytes: ByteArray? = null
+    secondBytes: ByteArray? = null,
+    secondName: String? = null
 ) {
+    val context = LocalContext.current
     var report by remember(bytes, secondBytes) { mutableStateOf<String?>(null) }
     var candidates by remember(bytes) { mutableStateOf<List<MapCandidate>>(emptyList()) }
     var selected by remember(bytes) { mutableIntStateOf(0) }
@@ -216,6 +296,15 @@ internal fun CalibrationCandidateCard(
             report?.let { Text(it, fontFamily = FontFamily.Monospace, fontSize = 10.sp, lineHeight = 15.sp) }
 
             if (candidates.isNotEmpty()) {
+                Button(onClick = {
+                    val text = buildCandidateAnalysisReport(bytes, secondBytes, secondName, candidates)
+                    val intent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_SUBJECT, "M74 Analyzer — отчёт анализа BIN")
+                        putExtra(Intent.EXTRA_TEXT, text)
+                    }
+                    context.startActivity(Intent.createChooser(intent, "Сохранить или отправить отчёт"))
+                }) { Text("Экспортировать отчёт анализа") }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(enabled = selected > 0, onClick = {
                         selected--
