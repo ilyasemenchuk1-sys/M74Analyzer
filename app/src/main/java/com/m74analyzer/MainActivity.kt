@@ -48,6 +48,7 @@ private fun M74App(load: (Uri) -> Firmware?) {
     var second by remember { mutableStateOf<Firmware?>(null) }
     var status by remember { mutableStateOf("Загрузите BIN-файл для начала анализа") }
     var showSecond by remember { mutableStateOf(false) }
+    var showAdvanced by remember { mutableStateOf(false) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             val fw = load(uri)
@@ -64,7 +65,7 @@ private fun M74App(load: (Uri) -> Firmware?) {
         Column(Modifier.fillMaxSize().background(bg).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("M74 ANALYZER", color = accent, fontSize = 25.sp)
             ElmDiagnostics()
-            Text("Анализатор BIN • версия 1.9", color = Color.LightGray)
+            Text("Анализатор прошивок M74", color = Color.LightGray)
             Card(colors = CardDefaults.cardColors(containerColor = panel)) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("ФАЙЛ ПРОШИВКИ", color = accent)
@@ -74,6 +75,28 @@ private fun M74App(load: (Uri) -> Firmware?) {
                 }
             }
             if (first != null) {
+                Card(colors = CardDefaults.cardColors(containerColor = panel)) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("СРАВНЕНИЕ", color = accent)
+                        Text(second?.let { it.name } ?: "Второй BIN не выбран")
+                        Button(onClick = { showSecond = true; picker.launch(arrayOf("*/*")) }) {
+                            Text(if (second == null) "Выбрать второй BIN" else "Заменить второй BIN")
+                        }
+                        if (second != null) {
+                            val a = first!!.bytes
+                            val b = second!!.bytes
+                            val common = minOf(a.size, b.size)
+                            val changed = (0 until common).count { a[it] != b[it] }
+                            Text("Различающихся байт: $changed", color = if (changed == 0 && a.size == b.size) accent else Color(0xFFFFC078))
+                            Text("Размер файлов: ${a.size} / ${b.size} байт", color = Color.LightGray, fontSize = 12.sp)
+                            OutlinedButton(onClick = { second = null }) { Text("Убрать второй файл") }
+                        }
+                    }
+                }
+                OutlinedButton(onClick = { showAdvanced = !showAdvanced }, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (showAdvanced) "Скрыть подробный анализ ▲" else "Подробный анализ ▼")
+                }
+                if (showAdvanced) {
                 Card(colors = CardDefaults.cardColors(containerColor = panel)) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("КОНТРОЛЬНЫЕ ДАННЫЕ", color = accent)
@@ -155,6 +178,7 @@ private fun M74App(load: (Uri) -> Firmware?) {
                             }) { Text("Экспортировать отчёт") }
                         }
                     }
+                }
                 }
             }
             Text(status, color = Color.LightGray, fontSize = 12.sp)
