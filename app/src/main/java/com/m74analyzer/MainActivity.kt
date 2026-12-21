@@ -46,6 +46,7 @@ private fun M74App(load: (Uri) -> Firmware?) {
     val context = androidx.compose.ui.platform.LocalContext.current
     var first by remember { mutableStateOf<Firmware?>(null) }
     var second by remember { mutableStateOf<Firmware?>(null) }
+    var batch by remember { mutableStateOf<List<Firmware>>(emptyList()) }
     var status by remember { mutableStateOf("Загрузите BIN-файл для начала анализа") }
     var showSecond by remember { mutableStateOf(false) }
     var showAdvanced by remember { mutableStateOf(false) }
@@ -58,6 +59,13 @@ private fun M74App(load: (Uri) -> Firmware?) {
             } else status = "Не удалось прочитать файл"
         }
     }
+    val multiPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        val loaded = uris.mapNotNull { load(it) }
+        if (loaded.isNotEmpty()) {
+            batch = (batch + loaded).distinctBy { it.name + ":" + it.bytes.size + ":" + crc32(it.bytes) }
+            status = "Добавлено файлов: ${loaded.size}; всего в пакете: ${batch.size}"
+        } else if (uris.isNotEmpty()) status = "Не удалось прочитать выбранные файлы"
+    }
     val bg = Color(0xFF10151D)
     val panel = Color(0xFF1B2430)
     val accent = Color(0xFF35C7A1)
@@ -66,6 +74,7 @@ private fun M74App(load: (Uri) -> Firmware?) {
             Text("M74 ANALYZER", color = accent, fontSize = 25.sp)
             ElmDiagnostics()
             Text("Анализатор прошивок M74", color = Color.LightGray)
+            BatchFirmwareCard(batch, panel, accent) { multiPicker.launch(arrayOf("*/*")) }
             Card(colors = CardDefaults.cardColors(containerColor = panel)) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("ФАЙЛ ПРОШИВКИ", color = accent)
@@ -94,6 +103,7 @@ private fun M74App(load: (Uri) -> Firmware?) {
                     }
                 }
                 CalibrationRelationCard(first!!.bytes, first!!.name, second?.bytes, second?.name, panel, accent)
+                ContextWindowCard(first!!, second, panel, accent)
                 OutlinedButton(onClick = { showAdvanced = !showAdvanced }, modifier = Modifier.fillMaxWidth()) {
                     Text(if (showAdvanced) "Скрыть подробный анализ ▲" else "Подробный анализ ▼")
                 }
@@ -478,4 +488,126 @@ private fun differenceRangesReport(a: ByteArray, b: ByteArray): String {
     if (ranges.size > 20) out.append("Показаны первые 20 групп из ").append(ranges.size).append("\n")
     if (a.size != b.size) out.append("Хвост отличается по длине: ").append(a.size).append(" / ").append(b.size).append(" байт\n")
     return out.toString().trimEnd()
+}
+
+
+@Composable
+private fun BatchFirmwareCard(files: List<Firmware>, panel: Color, accent: Color, onPick: () -> Unit) {
+    var report by remember(files) { mutableStateOf<String?>(null) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    Card(colors = CardDefaults.cardColors(containerColor = panel), modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("ПАКЕТНЫЙ АНАЛИЗ ПРОШИВОК", color = accent)
+            Text("Выбери сразу несколько BIN. Приложение сравнит каждую пару.", color = Color.LightGray, fontSize = 12.sp)
+            Button(onClick = onPick) { Text("Загрузить несколько BIN") }
+            if (files.isEmpty()) Text("Файлы не добавлены.", color = Color.LightGray)
+            else {
+                Text("Файлов: \${files.size} • сравнений: \${files.size * (files.size - 1) / 2}", color = accent)
+                files.forEachIndexed { i, fw ->
+                    Text("\${i + 1}. \${fw.name} • \${fw.bytes.size} байт • CRC32 \${crc32(fw.bytes)}", fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { report = buildBatchReport(files) }) { Text("Сравнить весь пакет") }
+                    OutlinedButton(onClick = { report = null }) { Text("Очистить отчёт") }
+                    OutlinedButton(onClick = { report = null }) { Text("Очистить список") }
+                }
+                report?.let { output ->
+                    Text(output, fontFamily = FontFamily.Monospace, fontSize = 10.sp, lineHeight = 14.sp)
+                    Button(onClick = {
+                        val intent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_SUBJECT, "M74 Analyzer — пакетный анализ BIN")
+                            putExtra(Intent.EXTRA_TEXT, output)
+                        }
+                        context.startActivity(Intent.createChooser(intent, "Экспортировать отчёт"))
+                    }) { Text("Экспортировать отчёт") }
+                }
+            }
+            Text("Сравнение байтов не определяет назначение калибровок. Исходные BIN не изменяются.", color = Color(0xFFFFC078), fontSize = 10.sp)
+        }
+    }
+}
+
+private fun buildBatchReport(files: List<Firmware>): String = buildString {
+    appendLine("M74 ANALYZER — ПАКЕТНЫЙ АНАЛИЗ")
+    appendLine("Файлов: \${files.size}; попарных сравнений: \${files.size * (files.size - 1) / 2}")
+    files.forEachIndexed { i, fw ->
+        appendLine()
+        appendLine("#\${i + 1} \${fw.name}")
+        appendLine("Размер: \${fw.bytes.size}; CRC32: \${crc32(fw.bytes)}; SHA-256: \${sha256(fw.bytes)}")
+        appendLine("Маркеры: \${extractFirmwareMarkers(fw.bytes)}")
+    }
+    appendLine()
+    appendLine("ПОПАРНЫЕ СРАВНЕНИЯ")
+    for (i in files.indices) for (j in i + 1 until files.size) {
+        val a = files[i]; val b = files[j]
+        val common = minOf(a.bytes.size, b.bytes.size)
+        val changed = (0 until common).count { a.bytes[it] != b.bytes[it] }
+        appendLine("\${a.name} ↔ \${b.name}: общая область $common байт; различий $changed; разница размера \${b.bytes.size - a.bytes.size}")
+    }
+    appendLine()
+    appendLine("ОГРАНИЧЕНИЯ: статистика байтов не идентифицирует карты. Отличия могут относиться к коду, данным, идентификаторам или заполнителям.")
+    appendLine("Исходные файлы не изменяются; прошивка для записи не создаётся.")
+}
+
+@Composable
+private fun ContextWindowCard(first: Firmware, second: Firmware?, panel: Color, accent: Color) {
+    var firstOffset by remember(first.name, second?.name) { mutableStateOf("8A370") }
+    var secondOffset by remember(first.name, second?.name) { mutableStateOf("8A380") }
+    var report by remember(first.name, second?.name) { mutableStateOf<String?>(null) }
+    Card(colors = CardDefaults.cardColors(containerColor = panel), modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("РАСШИРЕННЫЙ КОНТЕКСТ ВОКРУГ МАТРИЦ", color = accent)
+            Text("Сравнение окон ±0x100 байт вокруг заданных адресов.", color = Color.LightGray, fontSize = 11.sp)
+            OutlinedTextField(value = firstOffset, onValueChange = { firstOffset = it.filter { c -> c.isDigit() || c in "abcdefABCDEFxX" }.take(8) }, label = { Text("Адрес первого BIN, HEX") }, singleLine = true)
+            OutlinedTextField(value = secondOffset, onValueChange = { secondOffset = it.filter { c -> c.isDigit() || c in "abcdefABCDEFxX" }.take(8) }, label = { Text("Адрес второго BIN, HEX") }, singleLine = true)
+            Button(enabled = second != null, onClick = {
+                val a = firstOffset.trim().removePrefix("0x").removePrefix("0X").toIntOrNull(16)
+                val b = secondOffset.trim().removePrefix("0x").removePrefix("0X").toIntOrNull(16)
+                report = if (a == null || b == null) "Проверь HEX-адреса." else buildContextWindowReport(first, second!!, a, b)
+            }) { Text("Сравнить контекст") }
+            report?.let { Text(it, fontFamily = FontFamily.Monospace, fontSize = 10.sp, lineHeight = 14.sp) }
+            Text("Совпадение соседних байтов — только структурный признак, не доказательство одинакового назначения таблиц.", color = Color(0xFFFFC078), fontSize = 10.sp)
+        }
+    }
+}
+
+private fun buildContextWindowReport(first: Firmware, second: Firmware, aOffset: Int, bOffset: Int): String {
+    val radius = 0x100
+    fun window(bytes: ByteArray, center: Int): Pair<Int, ByteArray> {
+        val start = (center - radius).coerceAtLeast(0)
+        val end = (center + radius + 1).coerceAtMost(bytes.size)
+        return start to bytes.copyOfRange(start, end)
+    }
+    val (aStart, a) = window(first.bytes, aOffset)
+    val (bStart, b) = window(second.bytes, bOffset)
+    val common = minOf(a.size, b.size)
+    val changed = (0 until common).count { a[it] != b[it] }
+    var longest = 0; var run = 0
+    for (i in 0 until common) {
+        if (a[i] == b[i]) { run++; if (run > longest) longest = run } else run = 0
+    }
+    fun dump(bytes: ByteArray, start: Int): String = buildString {
+        val limit = minOf(bytes.size, 0x201)
+        var i = 0
+        while (i < limit) {
+            append("%08X: ".format(start + i))
+            val end = minOf(i + 16, limit)
+            for (p in i until end) append("%02X ".format(bytes[p].toInt() and 255))
+            appendLine()
+            i = end
+        }
+    }
+    return buildString {
+        appendLine("КОНТЕКСТНЫЙ ОТЧЁТ")
+        appendLine("\${first.name}: центр 0x%06X, окно 0x%06X..0x%06X".format(aOffset, aStart, aStart + a.size - 1))
+        appendLine("\${second.name}: центр 0x%06X, окно 0x%06X..0x%06X".format(bOffset, bStart, bStart + b.size - 1))
+        appendLine("Сопоставлено по относительному смещению: $common байт")
+        appendLine("Различий: $changed; совпало: \${common - changed}; самая длинная серия совпадений: $longest байт")
+        appendLine()
+        appendLine("ПЕРВЫЙ BIN"); append(dump(a, aStart))
+        appendLine(); appendLine("ВТОРОЙ BIN"); append(dump(b, bStart))
+        appendLine()
+        appendLine("Для определения назначения нужны подтверждённые ссылки, оси, единицы и документация формата.")
+    }
 }
