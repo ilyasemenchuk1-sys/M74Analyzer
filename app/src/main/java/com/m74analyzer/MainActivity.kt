@@ -112,6 +112,7 @@ private fun M74App(load: (Uri) -> Firmware?) {
                 }
                 FirmwareIdentityCard(first!!.bytes, panel, accent)
                 CalibrationCandidateCard(first!!.bytes, panel, accent, second?.bytes, second?.name)
+                CalibrationRelationCard(first!!.bytes, first!!.name, second?.bytes, second?.name, panel, accent)
                 StructuralPatternCard(first!!.bytes, second?.bytes, panel, accent)
                 StructuredRegionCard(first!!.bytes, second?.bytes, panel, accent)
                 RawDataViewer(first!!.bytes, panel, accent)
