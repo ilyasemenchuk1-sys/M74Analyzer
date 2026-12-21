@@ -74,9 +74,9 @@ private fun candidateSummary(a:ByteArray,b:ByteArray?):String {
  val dup=wr.groupBy{Triple(it.step,it.count,it.head)}.values.filter{it.size>=2}.maxByOrNull{it.size}
  val out=StringBuilder();out.appendLine("КРАТКИЙ ВЫВОД")
  out.appendLine("Группа рядов 0x085100–0x0852FF:")
- if(cluster==null)out.appendLine("Убедительная группа не найдена.") else {out.appendLine("Рядов: "+cluster.size+"; адреса: "+cluster.joinToString(", "){ "0x%06X".format(it.offset) });out.appendLine("Шаги: "+cluster.map{it.step}.distinct().joinToString("/"))}
+ if(cluster==null)out.appendLine("Убедительная группа не найдена.") else {out.appendLine("Рядов: "+cluster.size+"; адреса: "+cluster.joinToString(", "){ "0x%06X".format(it.offset) });out.appendLine("Шаг значений: "+cluster.map{it.step}.distinct().joinToString(" / "){if(it>=0)"+$it" else it.toString()})}
  out.appendLine("Повторяющиеся 16-битные ряды:")
- if(dup==null)out.appendLine("Точные пары не найдены.") else out.appendLine("Адреса: "+dup.joinToString(", "){ "0x%06X".format(it.offset) }+"; шаг +"+dup.first().step)
+ if(dup==null)out.appendLine("Точные пары не найдены.") else out.appendLine("Рядов: "+dup.size+"; значений в каждом: "+dup.first().count+"; адреса: "+dup.joinToString(", "){ "0x%06X".format(it.offset) }+"; шаг значений: +"+dup.first().step)
  out.appendLine("Длинный 16-битный ряд:")
  val longest=wr.maxByOrNull{it.count};if(longest==null)out.appendLine("Не найден.") else out.appendLine("0x%06X; %d значений; шаг +%d; первые: %s".format(longest.offset,longest.count,longest.step,longest.head))
  if(b!=null)out.appendLine("Отличий в общей части BIN: "+(0 until minOf(a.size,b.size)).count{a[it]!=b[it]})
