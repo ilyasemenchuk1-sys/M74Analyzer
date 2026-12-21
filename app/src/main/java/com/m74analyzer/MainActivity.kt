@@ -90,6 +90,7 @@ private fun M74App(load: (Uri) -> Firmware?) {
                 FirmwareIdentityCard(first!!.bytes, panel, accent)
                 CalibrationCandidateCard(first!!.bytes, panel, accent, second?.bytes, second?.name)
                 StructuralPatternCard(first!!.bytes, second?.bytes, panel, accent)
+                StructuredRegionCard(first!!.bytes, second?.bytes, panel, accent)
                 RawDataViewer(first!!.bytes, panel, accent)
                 FirmwareEditor(first!!.bytes, panel, accent)
                 Card(colors = CardDefaults.cardColors(containerColor = panel)) {
