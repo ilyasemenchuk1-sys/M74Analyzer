@@ -26,66 +26,111 @@ private data class MapCandidate(
     val offset: Int,
     val width: Int,
     val dimension: Int,
+    val bigEndian: Boolean,
     val score: Double,
-    val min: Int,
-    val max: Int
-)
+    val horizontal: Double,
+    val vertical: Double,
+    val low: Int,
+    val high: Int
+) {
+    val byteCount: Int get() = dimension * dimension * width
+}
+
+private fun percentile(sorted: IntArray, fraction: Double): Int {
+    val index = ((sorted.size - 1) * fraction).toInt().coerceIn(0, sorted.lastIndex)
+    return sorted[index]
+}
+
+private fun median(values: MutableList<Int>): Double {
+    if (values.isEmpty()) return 0.0
+    values.sort()
+    val middle = values.size / 2
+    return if (values.size % 2 == 0) {
+        (values[middle - 1].toDouble() + values[middle].toDouble()) / 2.0
+    } else values[middle].toDouble()
+}
+
+private fun readCell(bytes: ByteArray, offset: Int, width: Int, bigEndian: Boolean): Int {
+    val a = bytes[offset].toInt() and 0xFF
+    if (width == 1) return a
+    val b = bytes[offset + 1].toInt() and 0xFF
+    return if (bigEndian) (a shl 8) or b else a or (b shl 8)
+}
 
 private fun scanCalibrationCandidates(bytes: ByteArray): List<MapCandidate> {
     val found = ArrayList<MapCandidate>()
-    val dimensions = intArrayOf(8, 16)
+    val step = 16
+
     for (width in intArrayOf(1, 2)) {
-        for (dimension in dimensions) {
-            val cells = dimension * dimension
-            val byteCount = cells * width
-            val step = 16
-            var offset = 0
-            while (offset + byteCount <= bytes.size) {
-                val values = IntArray(cells)
-                var minValue = Int.MAX_VALUE
-                var maxValue = Int.MIN_VALUE
-                var index = 0
-                while (index < cells) {
-                    val p = offset + index * width
-                    val value = if (width == 1) {
-                        bytes[p].toInt() and 0xFF
-                    } else {
-                        (bytes[p].toInt() and 0xFF) or
-                            ((bytes[p + 1].toInt() and 0xFF) shl 8)
+        val endianModes = if (width == 1) listOf(false) else listOf(false, true)
+        for (bigEndian in endianModes) {
+            for (dimension in intArrayOf(8, 16)) {
+                val cells = dimension * dimension
+                val byteCount = cells * width
+                var offset = 0
+
+                while (offset + byteCount <= bytes.size) {
+                    val values = IntArray(cells) { i ->
+                        readCell(bytes, offset + i * width, width, bigEndian)
                     }
-                    values[index] = value
-                    minValue = minOf(minValue, value)
-                    maxValue = maxOf(maxValue, value)
-                    index++
-                }
-                val range = maxValue - minValue
-                if (range > 3) {
-                    var deltaSum = 0L
-                    var edges = 0
-                    for (r in 0 until dimension) {
-                        for (c in 0 until dimension) {
-                            val i = r * dimension + c
-                            if (c + 1 < dimension) {
-                                deltaSum += abs(values[i] - values[i + 1])
-                                edges++
+                    val sorted = values.copyOf().also { it.sort() }
+                    val low = percentile(sorted, 0.05)
+                    val high = percentile(sorted, 0.95)
+                    val span = high - low
+
+                    // Reject nearly constant blocks and blocks dominated by extreme/noisy values.
+                    if (span >= if (width == 1) 8 else 16) {
+                        val inRange = values.count { it in low..high }
+                        val coverage = inRange.toDouble() / cells
+                        if (coverage >= 0.88) {
+                            val horizontalDeltas = ArrayList<Int>(dimension * (dimension - 1))
+                            val verticalDeltas = ArrayList<Int>(dimension * (dimension - 1))
+                            for (r in 0 until dimension) {
+                                for (c in 0 until dimension) {
+                                    val i = r * dimension + c
+                                    if (c + 1 < dimension) {
+                                        horizontalDeltas.add(abs(values[i] - values[i + 1]))
+                                    }
+                                    if (r + 1 < dimension) {
+                                        verticalDeltas.add(abs(values[i] - values[i + dimension]))
+                                    }
+                                }
                             }
-                            if (r + 1 < dimension) {
-                                deltaSum += abs(values[i] - values[i + dimension])
-                                edges++
+
+                            val h = (1.0 - median(horizontalDeltas) / span.toDouble()).coerceIn(0.0, 1.0)
+                            val v = (1.0 - median(verticalDeltas) / span.toDouble()).coerceIn(0.0, 1.0)
+                            val score = (h * 0.5 + v * 0.5) * coverage
+
+                            // Require continuity in both axes; a single smooth direction is insufficient.
+                            if (h >= 0.35 && v >= 0.35 && score >= 0.55) {
+                                found.add(
+                                    MapCandidate(
+                                        offset, width, dimension, bigEndian, score,
+                                        h, v, low, high
+                                    )
+                                )
                             }
                         }
                     }
-                    val averageDelta = deltaSum.toDouble() / max(1, edges)
-                    val smoothness = 1.0 - (averageDelta / range.toDouble())
-                    if (smoothness >= 0.72) {
-                        found.add(MapCandidate(offset, width, dimension, smoothness, minValue, maxValue))
-                    }
+                    offset += step
                 }
-                offset += step
             }
         }
     }
-    return found.sortedByDescending { it.score }.take(12)
+
+    // Keep the strongest representative when nearby windows describe the same byte region.
+    val deduplicated = ArrayList<MapCandidate>()
+    for (candidate in found.sortedByDescending { it.score }) {
+        val overlaps = deduplicated.any { kept ->
+            kept.width == candidate.width &&
+                kept.dimension == candidate.dimension &&
+                kept.bigEndian == candidate.bigEndian &&
+                abs(kept.offset - candidate.offset) < candidate.byteCount / 2
+        }
+        if (!overlaps) deduplicated.add(candidate)
+        if (deduplicated.size >= 12) break
+    }
+    return deduplicated
 }
 
 @Composable
@@ -101,7 +146,7 @@ internal fun CalibrationCandidateCard(bytes: ByteArray, panel: Color, accent: Co
         ) {
             Text("ПОИСК КАНДИДАТОВ В ТАБЛИЦЫ", color = accent)
             Text(
-                "Эвристический поиск плавных матриц 8×8 и 16×16 в 8- и 16-битных данных. Результаты — только кандидаты, не подтверждённые карты топлива или зажигания.",
+                "Поиск матриц 8×8 и 16×16: 8/16 бит, LE/BE. Используются устойчивый диапазон 5–95%, медианные перепады по обеим осям и удаление близких совпадений. Оценка — эвристика, не вероятность и не подтверждение карты.",
                 color = Color(0xFFFFC078),
                 fontSize = 11.sp
             )
@@ -109,19 +154,20 @@ internal fun CalibrationCandidateCard(bytes: ByteArray, panel: Color, accent: Co
                 Button(onClick = {
                     val candidates = scanCalibrationCandidates(bytes)
                     report = if (candidates.isEmpty()) {
-                        "Подходящих матриц по текущему критерию не найдено."
+                        "Кандидаты, прошедшие усиленные фильтры, не найдены."
                     } else {
                         candidates.mapIndexed { i, item ->
-                            "%02d  0x%06X  %dx%d  %d-бит  плавность %.2f  диапазон %d..%d".format(
+                            "%02d  0x%06X  %dx%d  %d-бит  %s  оценка %.2f (Г %.2f / В %.2f)  P5..P95 %d..%d".format(
                                 i + 1, item.offset, item.dimension, item.dimension,
-                                item.width * 8, item.score, item.min, item.max
+                                item.width * 8, if (item.bigEndian) "BE" else "LE",
+                                item.score, item.horizontal, item.vertical, item.low, item.high
                             )
                         }.joinToString("\n")
                     }
                 }) { Text("Найти кандидаты") }
             }
             report?.let {
-                Text(it, fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 16.sp)
+                Text(it, fontFamily = FontFamily.Monospace, fontSize = 10.sp, lineHeight = 15.sp)
             }
         }
     }
