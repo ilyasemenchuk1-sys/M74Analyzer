@@ -79,6 +79,7 @@ private fun M74App(load: (Uri) -> Firmware?) {
             CrossFirmwareDifferenceCard(batch, panel, accent)
             ExactMatrixMatchCard(batch, panel, accent)
             AxisDetectorCard(batch, panel, accent)
+            AxisMatrixLinkCard(batch, panel, accent)
             Card(colors = CardDefaults.cardColors(containerColor = panel)) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("ФАЙЛ ПРОШИВКИ", color = accent)
