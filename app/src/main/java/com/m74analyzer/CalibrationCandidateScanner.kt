@@ -453,6 +453,125 @@ private fun buildChangedRegionAnalysisReport(
     }
 }
 
+
+private data class ComplementPair(val offset: Int, val value: Int, val inverse: Int, val bigEndian: Boolean)
+
+private fun findComplementPairs(bytes: ByteArray): List<ComplementPair> {
+    val result = ArrayList<ComplementPair>()
+    fun u(pos: Int) = bytes[pos].toInt() and 0xFF
+    for (offset in 0 until (bytes.size - 3).coerceAtLeast(0)) {
+        for (big in listOf(false, true)) {
+            val a = if (big) (u(offset) shl 8) or u(offset + 1) else u(offset) or (u(offset + 1) shl 8)
+            val b = if (big) (u(offset + 2) shl 8) or u(offset + 3) else u(offset + 2) or (u(offset + 3) shl 8)
+            if (b == (a xor 0xFFFF)) result.add(ComplementPair(offset, a, b, big))
+        }
+    }
+    return result
+}
+
+private fun buildStructuralPatternReport(first: ByteArray, second: ByteArray?): String {
+    fun u16(bytes: ByteArray, offset: Int, big: Boolean): Int {
+        val a = bytes[offset].toInt() and 255
+        val b = bytes[offset + 1].toInt() and 255
+        return if (big) (a shl 8) or b else a or (b shl 8)
+    }
+    fun repeatedWords(bytes: ByteArray): List<Pair<Int, List<Int>>> {
+        val positions = HashMap<Int, MutableList<Int>>()
+        var pos = 0
+        while (pos + 1 < bytes.size) {
+            val value = u16(bytes, pos, false)
+            if (value != 0 && value != 0xFFFF) {
+                val list = positions.getOrPut(value) { ArrayList() }
+                if (list.size < 12) list.add(pos)
+            }
+            pos += 2
+        }
+        return positions.entries.filter { it.value.size >= 4 }
+            .sortedByDescending { it.value.size }.take(12)
+            .map { Pair(it.key, it.value.toList()) }
+    }
+    val pairs = findComplementPairs(first)
+    val secondPairs = second?.let { findComplementPairs(it) }.orEmpty()
+    val secondByKey = secondPairs.associateBy { "${it.offset}:${it.bigEndian}" }
+    val changedPairs = pairs.mapNotNull { a ->
+        val b = secondByKey["${a.offset}:${a.bigEndian}"]
+        if (b != null && (a.value != b.value || a.inverse != b.inverse)) Pair(a, b) else null
+    }
+    val repeats = repeatedWords(first)
+    return buildString {
+        appendLine("M74 ANALYZER — СТРУКТУРНЫЕ ПАРЫ И ПОВТОРЫ")
+        appendLine("Первый BIN: ${first.size} байт")
+        if (second != null) appendLine("Второй BIN: ${second.size} байт")
+        appendLine()
+        appendLine("ПАРЫ «16-БИТНОЕ ЗНАЧЕНИЕ + ИНВЕРСИЯ»")
+        appendLine("Найдено в первом BIN: ${pairs.size}")
+        if (second != null) appendLine("Найдено во втором BIN: ${secondPairs.size}")
+        if (pairs.isEmpty()) appendLine("Точные соседние пары с суммой 0xFFFF не найдены.")
+        pairs.take(30).forEach { p ->
+            val other = secondByKey["${p.offset}:${p.bigEndian}"]
+            val suffix = if (other != null && other.value != p.value) {
+                " | второй BIN: %04X + %04X".format(other.value, other.inverse)
+            } else if (second != null && other == null) " | пара во втором BIN не найдена" else ""
+            appendLine("0x%06X  %s  %04X + %04X%s".format(
+                p.offset, if (p.bigEndian) "BE" else "LE", p.value, p.inverse, suffix
+            ))
+        }
+        if (pairs.size > 30) appendLine("… показаны первые 30 из ${pairs.size}")
+        if (second != null) {
+            appendLine()
+            appendLine("ПАРЫ, ИЗМЕНИВШИЕСЯ НА ТОМ ЖЕ СМЕЩЕНИИ: ${changedPairs.size}")
+            changedPairs.take(20).forEach { (a, b) ->
+                appendLine("0x%06X %s: %04X/%04X → %04X/%04X".format(
+                    a.offset, if (a.bigEndian) "BE" else "LE", a.value, a.inverse, b.value, b.inverse
+                ))
+            }
+        }
+        appendLine()
+        appendLine("ПОВТОРЯЮЩИЕСЯ 16-БИТНЫЕ LE-ЗНАЧЕНИЯ")
+        if (repeats.isEmpty()) appendLine("Повторяющихся значений (4 и более в выровненном просмотре) не найдено.")
+        repeats.forEach { (value, offsets) ->
+            appendLine("0x%04X  найдено не менее %d раз; смещения: %s".format(
+                value, offsets.size, offsets.take(8).joinToString(", ") { "0x%06X".format(it) }
+            ))
+        }
+        appendLine()
+        appendLine("КЛАССИФИКАЦИЯ")
+        appendLine("• Точная инверсия соседнего 16-битного слова — структурный признак, но не доказательство контрольной суммы.")
+        appendLine("• Повторы значений могут встречаться в коде, таблицах, заполнителях и служебных данных.")
+        appendLine("• Для определения контрольной суммы нужны известные алгоритм, диапазон расчёта и адрес поля.")
+        appendLine("BIN не изменяются. Отчёт не создаёт прошивку для записи в ЭБУ.")
+    }
+}
+
+@Composable
+internal fun StructuralPatternCard(
+    bytes: ByteArray,
+    secondBytes: ByteArray? = null,
+    panel: Color,
+    accent: Color
+) {
+    val context = LocalContext.current
+    val report = remember(bytes, secondBytes) { buildStructuralPatternReport(bytes, secondBytes) }
+    Card(colors = CardDefaults.cardColors(containerColor = panel), modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("СТРУКТУРНЫЕ ПАРЫ И ПОВТОРЯЮЩИЕСЯ ЗНАЧЕНИЯ", color = accent)
+            Text(
+                "Поиск точных пар 16-битное значение + побитовая инверсия, а также повторов слов. Результат — структурная подсказка, не автоматическое распознавание checksum или карты.",
+                color = Color(0xFFFFC078), fontSize = 11.sp
+            )
+            Text(report, fontFamily = FontFamily.Monospace, fontSize = 10.sp, lineHeight = 14.sp)
+            Button(onClick = {
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_SUBJECT, "M74 Analyzer — структурный анализ")
+                    putExtra(Intent.EXTRA_TEXT, report)
+                }
+                context.startActivity(Intent.createChooser(intent, "Сохранить или отправить структурный отчёт"))
+            }) { Text("Экспортировать структурный отчёт") }
+        }
+    }
+}
+
 private fun heatColor(value: Int, min: Int, max: Int): Color {
     val t = if (max == min) 0f else ((value - min).toFloat() / (max - min)).coerceIn(0f, 1f)
     return if (t < 0.5f) {
