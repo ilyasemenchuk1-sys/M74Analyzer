@@ -63,41 +63,49 @@ private fun findExactMatrixCandidates(files: List<Firmware>): List<ExactMatrixMa
                     val length = shape.cells * bytesPerCell
                     if (a.bytes.size < length || b.bytes.size < length) continue
 
-                    val index = HashMap<Long, MutableList<Int>>()
+                    // Primitive packed array avoids a large boxed HashMap on phones.
+                    // High 32 bits hold the rolling hash, low 32 bits hold the offset.
+                    val count = b.bytes.size - length + 1
+                    val packed = LongArray(count)
                     val power = rollingPower(length)
                     var hash = initialRollingHash(b.bytes, length)
-                    fun addIndex(offset: Int, value: Long) {
-                        val offsets = index.getOrPut(value) { ArrayList(2) }
-                        if (offsets.size < 8) offsets.add(offset)
-                    }
-                    addIndex(0, hash)
-                    for (offset in 1..(b.bytes.size - length)) {
+                    packed[0] = packHashOffset(hash, 0)
+                    for (offset in 1 until count) {
                         hash = nextRollingHash(hash, b.bytes[offset - 1], b.bytes[offset + length - 1], power)
-                        addIndex(offset, hash)
+                        packed[offset] = packHashOffset(hash, offset)
                     }
+                    java.util.Arrays.sort(packed)
 
                     hash = initialRollingHash(a.bytes, length)
                     var pairCount = 0
-                    for (offsetA in 0..(a.bytes.size - length)) {
+                    val aCount = a.bytes.size - length + 1
+                    for (offsetA in 0 until aCount) {
                         if (offsetA > 0) {
                             hash = nextRollingHash(hash, a.bytes[offsetA - 1], a.bytes[offsetA + length - 1], power)
                         }
-                        val offsetsB = index[hash] ?: continue
-                        for (offsetB in offsetsB) {
-                            if (!sameBytes(a.bytes, offsetA, b.bytes, offsetB, length)) continue
-                            val diversity = byteDiversity(a.bytes, offsetA, length)
-                            if (diversity < 10) continue
-                            val score = diversity * 3 +
-                                (if (bytesPerCell == 2) 2 else 0) +
-                                (if (shape.rows == shape.columns) 2 else 0)
-                            found.add(
-                                ExactMatrixMatch(
-                                    a.name, b.name, offsetA, offsetB,
-                                    shape.rows, shape.columns, bytesPerCell, diversity, score
-                                )
-                            )
-                            pairCount++
-                            if (pairCount >= maxResultsPerPair) break
+                        val lower = lowerBoundPacked(packed, hash)
+                        val upper = upperBoundPacked(packed, hash)
+                        var cursor = lower
+                        var checked = 0
+                        while (cursor < upper && checked < 8) {
+                            val offsetB = (packed[cursor] and 0xFFFFFFFFL).toInt()
+                            if (sameBytes(a.bytes, offsetA, b.bytes, offsetB, length)) {
+                                val diversity = byteDiversity(a.bytes, offsetA, length)
+                                if (diversity >= 10) {
+                                    val score = diversity * 3 +
+                                        (if (bytesPerCell == 2) 2 else 0) +
+                                        (if (shape.rows == shape.columns) 2 else 0)
+                                    found.add(
+                                        ExactMatrixMatch(
+                                            a.name, b.name, offsetA, offsetB,
+                                            shape.rows, shape.columns, bytesPerCell, diversity, score
+                                        )
+                                    )
+                                    pairCount++
+                                }
+                            }
+                            cursor++
+                            checked++
                         }
                         if (pairCount >= maxResultsPerPair) break
                     }
@@ -122,21 +130,45 @@ private fun findExactMatrixCandidates(files: List<Firmware>): List<ExactMatrixMa
     return selected.sortedByDescending { it.score }.take(100)
 }
 
-private fun rollingPower(length: Int): Long {
-    var value = 1L
-    repeat(length - 1) { value *= 257L }
+private fun packHashOffset(hash: Int, offset: Int): Long =
+    ((hash.toLong() and 0xFFFFFFFFL) shl 32) or (offset.toLong() and 0xFFFFFFFFL)
+
+private fun lowerBoundPacked(values: LongArray, hash: Int): Int {
+    val key = (hash.toLong() and 0xFFFFFFFFL) shl 32
+    var low = 0
+    var high = values.size
+    while (low < high) {
+        val mid = (low + high) ushr 1
+        if (values[mid] < key) low = mid + 1 else high = mid
+    }
+    return low
+}
+
+private fun upperBoundPacked(values: LongArray, hash: Int): Int {
+    val key = ((hash.toLong() and 0xFFFFFFFFL) shl 32) or 0xFFFFFFFFL
+    var low = 0
+    var high = values.size
+    while (low < high) {
+        val mid = (low + high) ushr 1
+        if (values[mid] <= key) low = mid + 1 else high = mid
+    }
+    return low
+}
+
+private fun rollingPower(length: Int): Int {
+    var value = 1
+    repeat(length - 1) { value *= 257 }
     return value
 }
 
-private fun initialRollingHash(bytes: ByteArray, length: Int): Long {
-    var value = 0L
-    for (i in 0 until length) value = value * 257L + (bytes[i].toInt() and 0xFF).toLong()
+private fun initialRollingHash(bytes: ByteArray, length: Int): Int {
+    var value = 0
+    for (i in 0 until length) value = value * 257 + (bytes[i].toInt() and 0xFF)
     return value
 }
 
-private fun nextRollingHash(hash: Long, outgoing: Byte, incoming: Byte, power: Long): Long =
-    (hash - (outgoing.toInt() and 0xFF).toLong() * power) * 257L +
-        (incoming.toInt() and 0xFF).toLong()
+private fun nextRollingHash(hash: Int, outgoing: Byte, incoming: Byte, power: Int): Int =
+    (hash - (outgoing.toInt() and 0xFF) * power) * 257 + (incoming.toInt() and 0xFF)
 
 private fun sameBytes(a: ByteArray, offsetA: Int, b: ByteArray, offsetB: Int, length: Int): Boolean {
     for (i in 0 until length) if (a[offsetA + i] != b[offsetB + i]) return false
