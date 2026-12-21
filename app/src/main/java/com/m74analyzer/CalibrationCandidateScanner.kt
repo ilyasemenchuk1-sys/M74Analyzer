@@ -627,6 +627,156 @@ private fun heatColor(value: Int, min: Int, max: Int): Color {
     }
 }
 
+
+private data class RelatedMapMatch(
+    val left: MapCandidate,
+    val right: MapCandidate,
+    val correlation: Double,
+    val orientation: String
+)
+
+private fun pearsonSimilarity(a: IntArray, b: IntArray): Double {
+    if (a.size != b.size || a.isEmpty()) return 0.0
+    val meanA = a.average()
+    val meanB = b.average()
+    var numerator = 0.0
+    var sumA = 0.0
+    var sumB = 0.0
+    for (i in a.indices) {
+        val da = a[i] - meanA
+        val db = b[i] - meanB
+        numerator += da * db
+        sumA += da * da
+        sumB += db * db
+    }
+    val denominator = kotlin.math.sqrt(sumA * sumB)
+    return if (denominator < 1e-9) 0.0 else (numerator / denominator).coerceIn(-1.0, 1.0)
+}
+
+private fun relatedMatrixSimilarity(
+    a: ByteArray, ca: MapCandidate, b: ByteArray, cb: MapCandidate
+): Pair<Double, String> {
+    if (ca.dimension != cb.dimension || ca.width != cb.width || ca.bigEndian != cb.bigEndian) return 0.0 to "несовместимый формат"
+    val left = readMatrix(a, ca.offset, ca.width, ca.dimension, ca.bigEndian) ?: return 0.0 to "ошибка чтения"
+    val right = readMatrix(b, cb.offset, cb.width, cb.dimension, cb.bigEndian) ?: return 0.0 to "ошибка чтения"
+    val n = ca.dimension
+    val direct = pearsonSimilarity(left, right)
+    val transposed = IntArray(right.size) { i -> right[(i % n) * n + i / n] }
+    val transposeScore = pearsonSimilarity(left, transposed)
+    return if (transposeScore > direct) transposeScore to "транспонирование" else direct to "прямое"
+}
+
+private fun findRelatedMapMatches(first: ByteArray, second: ByteArray): Pair<List<MapCandidate>, List<RelatedMapMatch>> {
+    val left = scanCalibrationCandidates(first)
+    val right = scanCalibrationCandidates(second)
+    val possible = ArrayList<RelatedMapMatch>()
+    for (a in left) for (b in right) {
+        if (a.dimension != b.dimension || a.width != b.width || a.bigEndian != b.bigEndian) continue
+        if (kotlin.math.abs(a.offset - b.offset) < 16) continue
+        val result = relatedMatrixSimilarity(first, a, second, b)
+        if (result.first >= 0.50) possible.add(RelatedMapMatch(a, b, result.first, result.second))
+    }
+    val selected = ArrayList<RelatedMapMatch>()
+    val usedLeft = HashSet<Int>()
+    val usedRight = HashSet<Int>()
+    possible.sortedByDescending { it.correlation }.forEach { match ->
+        if (selected.size < 20 && match.left.offset !in usedLeft && match.right.offset !in usedRight) {
+            selected.add(match)
+            usedLeft.add(match.left.offset)
+            usedRight.add(match.right.offset)
+        }
+    }
+    return left to selected
+}
+
+private fun relatedMapReport(
+    firstName: String, secondName: String, first: ByteArray, second: ByteArray,
+    leftCandidates: List<MapCandidate>, matches: List<RelatedMapMatch>
+): String = buildString {
+    appendLine("M74 ANALYZER — ПОИСК РОДСТВЕННЫХ КАЛИБРОВОЧНЫХ МАТРИЦ")
+    appendLine("Первый BIN: " + firstName + " (" + first.size + " байт)")
+    appendLine("Второй BIN: " + secondName + " (" + second.size + " байт)")
+    appendLine("Кандидатов первого BIN: " + leftCandidates.size)
+    appendLine("Найдено пар со сходством не ниже 0.50: " + matches.size)
+    appendLine()
+    if (matches.isEmpty()) appendLine("Пары с заданным порогом сходства не найдены.")
+    matches.forEachIndexed { index, m ->
+        val a = readMatrix(first, m.left.offset, m.left.width, m.left.dimension, m.left.bigEndian)
+        val b = readMatrix(second, m.right.offset, m.right.width, m.right.dimension, m.right.bigEndian)
+        val changed = if (a != null && b != null && m.orientation == "прямое") a.indices.count { a[it] != b[it] } else null
+        val level = when {
+            m.correlation >= 0.90 -> "сильное структурное сходство"
+            m.correlation >= 0.75 -> "заметное сходство"
+            m.correlation >= 0.60 -> "возможное сходство"
+            else -> "слабый кандидат"
+        }
+        appendLine("#" + (index + 1) + "  " + m.left.dimension + "x" + m.left.dimension + "  " + (m.left.width * 8) + "-бит  " + if (m.left.bigEndian) "BE" else "LE")
+        appendLine("  BIN 1: 0x%06X → BIN 2: 0x%06X".format(m.left.offset, m.right.offset))
+        appendLine("  Корреляция формы: %.3f; %s; %s".format(m.correlation, m.orientation, level))
+        if (changed != null && a != null) appendLine("  Различающихся ячеек в исходном порядке: " + changed + " из " + a.size)
+        appendLine("  Эвристический score кандидатов: %.2f / %.2f".format(m.left.score, m.right.score))
+    }
+    appendLine()
+    appendLine("МЕТОД")
+    appendLine("Кандидаты ищутся отдельно в каждом BIN; адреса не обязаны совпадать.")
+    appendLine("Сравниваются матрицы одинаковой размерности, разрядности и порядка байтов.")
+    appendLine("Корреляция Пирсона оценивает сходство формы после нормализации масштаба и смещения значений.")
+    appendLine("Дополнительно проверяется транспонированное расположение ячеек.")
+    appendLine()
+    appendLine("ОГРАНИЧЕНИЯ")
+    appendLine("Это ранжирование структурно похожих матриц, а не распознавание назначения.")
+    appendLine("Похожие формы могут встречаться у несвязанных таблиц или фрагментов машинного кода.")
+    appendLine("Совпадение не доказывает, что обе матрицы являются топливными, зажигательными или температурными картами.")
+    appendLine("Для определения назначения нужны оси, единицы, масштаб, адресные ссылки и проверенные эталонные данные.")
+    appendLine("Исходные BIN не изменяются; файл для записи в ЭБУ не создаётся.")
+}
+
+@Composable
+internal fun CalibrationRelationCard(
+    firstBytes: ByteArray, firstName: String, secondBytes: ByteArray?, secondName: String?,
+    panel: Color, accent: Color
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var busy by remember(firstBytes, secondBytes) { mutableStateOf(false) }
+    var report by remember(firstBytes, secondBytes) { mutableStateOf<String?>(null) }
+    Card(colors = CardDefaults.cardColors(containerColor = panel), modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("АНАЛИЗ РАЗЛИЧИЙ КАЛИБРОВОК", color = accent)
+            Text("Поиск родственных матриц по форме значений, даже если они расположены по разным адресам. Поддерживаются 8x8 и 16x16, 8/16 бит, LE/BE.", color = Color.LightGray, fontSize = 11.sp)
+            if (secondBytes == null) {
+                Text("Выбери второй BIN в блоке «Сравнение прошивок», чтобы начать сопоставление.", color = Color(0xFFFFC078), fontSize = 12.sp)
+            } else {
+                Text(firstName + "  ↔  " + (secondName ?: "second.bin"), fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                Button(enabled = !busy, onClick = {
+                    busy = true
+                    report = "Выполняется поиск родственных матриц…"
+                    scope.launch {
+                        val output = withContext(Dispatchers.Default) {
+                            val result = findRelatedMapMatches(firstBytes, secondBytes)
+                            relatedMapReport(firstName, secondName ?: "second.bin", firstBytes, secondBytes, result.first, result.second)
+                        }
+                        report = output
+                        busy = false
+                    }
+                }) { Text(if (busy) "Идёт анализ…" else "Найти родственные таблицы") }
+                report?.let { output ->
+                    Text(output, fontFamily = FontFamily.Monospace, fontSize = 10.sp, lineHeight = 14.sp)
+                    Button(onClick = {
+                        val intent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_SUBJECT, "M74 Analyzer — родственные калибровочные матрицы")
+                            putExtra(Intent.EXTRA_TEXT, output)
+                        }
+                        context.startActivity(Intent.createChooser(intent, "Экспортировать отчёт"))
+                    }) { Text("Экспортировать отчёт сопоставления") }
+                }
+            }
+            Text("Важно: одинаковые адреса или похожие значения не доказывают одинаковое назначение таблиц. Оценка сходства — подсказка для дальнейшей проверки, не вероятность.", color = Color(0xFFFFC078), fontSize = 10.sp)
+        }
+    }
+}
+
 @Composable
 internal fun CalibrationCandidateCard(
     bytes: ByteArray,
