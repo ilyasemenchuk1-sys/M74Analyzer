@@ -355,6 +355,104 @@ private fun buildByteDiffReport(
     }
 }
 
+private fun buildChangedRegionAnalysisReport(
+    first: ByteArray,
+    second: ByteArray,
+    firstName: String?,
+    secondName: String?
+): String {
+    val common = minOf(first.size, second.size)
+    val changed = (0 until common).filter { first[it] != second[it] }
+    val groups = mutableListOf<MutableList<Int>>()
+    changed.forEach { offset ->
+        val last = groups.lastOrNull()
+        if (last == null || offset - last.last() > 1) groups.add(mutableListOf(offset))
+        else last.add(offset)
+    }
+    fun u(bytes: ByteArray, offset: Int): Long =
+        if (offset in bytes.indices) bytes[offset].toLong() and 0xFFL else 0L
+    fun word(bytes: ByteArray, offset: Int, width: Int, big: Boolean): Long? {
+        if (offset < 0 || offset + width > bytes.size) return null
+        var value = 0L
+        for (i in 0 until width) {
+            val index = if (big) offset + i else offset + width - 1 - i
+            value = (value shl 8) or u(bytes, index)
+        }
+        return value
+    }
+    fun ascii(bytes: ByteArray, from: Int, to: Int): String =
+        (from until to).joinToString("") { pos ->
+            val v = u(bytes, pos).toInt()
+            if (v in 32..126) v.toChar().toString() else "."
+        }
+    fun entropy(bytes: ByteArray, from: Int, to: Int): Double {
+        if (to <= from) return 0.0
+        val counts = IntArray(256)
+        for (i in from until to) counts[u(bytes, i).toInt()]++
+        val n = (to - from).toDouble()
+        return counts.filter { it > 0 }.sumOf { count ->
+            val p = count / n
+            -p * (kotlin.math.ln(p) / kotlin.math.ln(2.0))
+        }
+    }
+    return buildString {
+        appendLine("M74 ANALYZER — ЛОКАЛЬНЫЙ АНАЛИЗ ОБЛАСТЕЙ ИЗМЕНЕНИЙ")
+        appendLine("Первый BIN: ${firstName ?: "first.bin"}")
+        appendLine("Второй BIN: ${secondName ?: "second.bin"}")
+        appendLine("Размеры: ${first.size} / ${second.size}; различий: ${changed.size}")
+        appendLine("Метод: контекст ±32 байта; ASCII, энтропия и сырые 8/16/32-битные представления.")
+        appendLine()
+        if (groups.isEmpty()) appendLine("Различающихся байтов в общей области нет.")
+        groups.forEachIndexed { index, offsets ->
+            val start = offsets.first()
+            val end = offsets.last()
+            val from = (start - 32).coerceAtLeast(0)
+            val to = (end + 33).coerceAtMost(common)
+            appendLine("ОБЛАСТЬ ${index + 1}: 0x%06X..0x%06X".format(start, end))
+            appendLine("Изменённые байты:")
+            offsets.forEach { pos ->
+                appendLine("  0x%06X: %02X → %02X".format(pos, u(first, pos), u(second, pos)))
+            }
+            appendLine("ASCII BIN 1: ${ascii(first, from, to)}")
+            appendLine("ASCII BIN 2: ${ascii(second, from, to)}")
+            appendLine("Энтропия окна BIN 1 / BIN 2: %.2f / %.2f бит/байт".format(
+                entropy(first, from, to), entropy(second, from, to)
+            ))
+            appendLine("Числовые представления с начала изменённого участка:")
+            for (width in intArrayOf(1, 2, 4)) {
+                for (big in if (width == 1) listOf(false) else listOf(false, true)) {
+                    val label = when (width) {
+                        1 -> "8-bit"
+                        2 -> if (big) "16-bit BE" else "16-bit LE"
+                        else -> if (big) "32-bit BE" else "32-bit LE"
+                    }
+                    val a = word(first, start, width, big)
+                    val b = word(second, start, width, big)
+                    if (a != null && b != null) {
+                        appendLine("  ${label}: ${a} → ${b}; Δ ${b - a}")
+                    }
+                }
+            }
+            appendLine("Контекст HEX (BIN 1 / BIN 2):")
+            var pos = from
+            while (pos < to) {
+                val lineEnd = minOf(pos + 16, to)
+                val left = (pos until lineEnd).joinToString(" ") { "%02X".format(u(first, it)) }
+                val right = (pos until lineEnd).joinToString(" ") { "%02X".format(u(second, it)) }
+                appendLine("  %06X  %s".format(pos, left))
+                appendLine("         %s".format(right))
+                pos = lineEnd
+            }
+            appendLine()
+        }
+        appendLine("ИНТЕРПРЕТАЦИЯ")
+        appendLine("Числа показаны как возможные беззнаковые 8/16/32-битные значения в двух порядках байтов. Это не доказывает, что они являются параметрами двигателя.")
+        appendLine("Энтропия и ASCII помогают отличать текстовые/структурные участки от разнообразных данных, но не распознают код или калибровку.")
+        appendLine("Проверка контрольной суммы требует знания алгоритма, охвата данных и расположения поля; по одному дампу её нельзя достоверно подтвердить.")
+        appendLine("BIN не изменяются. Отчёт не создаёт файл для записи в ЭБУ.")
+    }
+}
+
 private fun heatColor(value: Int, min: Int, max: Int): Color {
     val t = if (max == min) 0f else ((value - min).toFloat() / (max - min)).coerceIn(0f, 1f)
     return if (t < 0.5f) {
@@ -454,6 +552,15 @@ internal fun CalibrationCandidateCard(
                         }
                         context.startActivity(Intent.createChooser(intent, "Сохранить или отправить побайтовый отчёт"))
                     }) { Text("Экспортировать побайтовые различия") }
+                    Button(onClick = {
+                        val analysisText = buildChangedRegionAnalysisReport(bytes, secondBytes, null, secondName)
+                        val intent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_SUBJECT, "M74 Analyzer — анализ областей изменений")
+                            putExtra(Intent.EXTRA_TEXT, analysisText)
+                        }
+                        context.startActivity(Intent.createChooser(intent, "Сохранить или отправить анализ областей"))
+                    }) { Text("Анализировать области изменений") }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(enabled = selected > 0, onClick = {
