@@ -65,6 +65,24 @@ private fun makeRegionReport(a:ByteArray,b:ByteArray?):String{
     }
 }
 
+private fun candidateSummary(a:ByteArray,b:ByteArray?):String {
+ val byteRows=runs(a,1,true).filter{it.offset in 0x085100..0x0852FF && it.count>=12 && it.step in 4L..20L}.sortedBy{it.offset}
+ val clusters=mutableListOf<List<Run>>()
+ for(r in byteRows){val last=clusters.lastOrNull();if(last!=null && r.offset-last.last().offset in 0x18..0x40)clusters[clusters.lastIndex]=last+r else clusters.add(listOf(r))}
+ val cluster=clusters.filter{it.size>=3}.maxByOrNull{it.size}
+ val wr=runs(a,2,true).filter{it.count>=12 && it.step in 100L..250L}
+ val dup=wr.groupBy{Triple(it.step,it.count,it.head)}.values.filter{it.size>=2}.maxByOrNull{it.size}
+ val out=StringBuilder();out.appendLine("КРАТКИЙ ВЫВОД")
+ out.appendLine("Группа рядов 0x085100–0x0852FF:")
+ if(cluster==null)out.appendLine("Убедительная группа не найдена.") else {out.appendLine("Рядов: "+cluster.size+"; адреса: "+cluster.joinToString(", "){ "0x%06X".format(it.offset) });out.appendLine("Шаги: "+cluster.map{it.step}.distinct().joinToString("/"))}
+ out.appendLine("Повторяющиеся 16-битные ряды:")
+ if(dup==null)out.appendLine("Точные пары не найдены.") else out.appendLine("Адреса: "+dup.joinToString(", "){ "0x%06X".format(it.offset) }+"; шаг +"+dup.first().step)
+ out.appendLine("Длинный 16-битный ряд:")
+ val longest=wr.maxByOrNull{it.count};if(longest==null)out.appendLine("Не найден.") else out.appendLine("0x%06X; %d значений; шаг +%d; первые: %s".format(longest.offset,longest.count,longest.step,longest.head))
+ if(b!=null)out.appendLine("Отличий в общей части BIN: "+(0 until minOf(a.size,b.size)).count{a[it]!=b[it]})
+ out.append("Это структурные кандидаты, не подтверждённые карты калибровок.");return out.toString()
+}
+
 @Composable
 internal fun StructuredRegionCard(bytes:ByteArray,secondBytes:ByteArray?,panel:Color,accent:Color){
     val report=remember(bytes,secondBytes){makeRegionReport(bytes,secondBytes)}
@@ -73,7 +91,8 @@ internal fun StructuredRegionCard(bytes:ByteArray,secondBytes:ByteArray?,panel:C
     Card(colors=CardDefaults.cardColors(containerColor=panel),modifier=Modifier.fillMaxWidth()){
         Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
             Text("АНАЛИЗ СТРУКТУРИРОВАННЫХ ОБЛАСТЕЙ",color=accent)
-            Text("Статистика блоков, поиск числовых рядов с постоянным шагом и сравнение областей двух BIN. Это поиск кандидатов, а не автоматическое распознавание карт.",color=Color(0xFFFFC078),fontSize=11.sp)
+            Text("Короткий вывод; полный технический отчёт скрыт ниже.",color=Color.LightGray,fontSize=11.sp)
+            Text(candidateSummary(bytes,secondBytes),fontSize=12.sp,lineHeight=17.sp)
             OutlinedButton(onClick={expanded=!expanded}){Text(if(expanded)"Скрыть отчёт" else "Показать полный отчёт")}
             if(expanded){
                 Text(report,fontFamily=FontFamily.Monospace,fontSize=10.sp,lineHeight=14.sp)
