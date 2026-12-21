@@ -52,63 +52,61 @@ private val exactMatrixShapes = listOf(
 private fun findExactMatrixCandidates(files: List<Firmware>): List<ExactMatrixMatch> {
     if (files.size < 2) return emptyList()
     val found = ArrayList<ExactMatrixMatch>()
-    val maxResultsPerPair = 120
+    val interpretations = mapOf(
+        64 to listOf(Triple(8, 8, 1)),
+        128 to listOf(Triple(8, 16, 1), Triple(8, 8, 2)),
+        256 to listOf(Triple(16, 16, 1), Triple(8, 16, 2)),
+        512 to listOf(Triple(16, 16, 2))
+    )
 
-    for (aIndex in 0 until files.lastIndex) {
-        for (bIndex in aIndex + 1 until files.size) {
+    // Build one compact index per file and window length, then reuse it for
+    // every file pair. This avoids repeating expensive sorts for each pair.
+    for ((length, layouts) in interpretations) {
+        val indexes = files.map { file ->
+            if (file.bytes.size < length) null else buildPackedIndex(file.bytes, length)
+        }
+        for (aIndex in 0 until files.lastIndex) {
             val a = files[aIndex]
-            val b = files[bIndex]
-            for (shape in exactMatrixShapes) {
-                for (bytesPerCell in 1..2) {
-                    val length = shape.cells * bytesPerCell
-                    if (a.bytes.size < length || b.bytes.size < length) continue
-
-                    // Primitive packed array avoids a large boxed HashMap on phones.
-                    // High 32 bits hold the rolling hash, low 32 bits hold the offset.
-                    val count = b.bytes.size - length + 1
-                    val packed = LongArray(count)
-                    val power = rollingPower(length)
-                    var hash = initialRollingHash(b.bytes, length)
-                    packed[0] = packHashOffset(hash, 0)
-                    for (offset in 1 until count) {
-                        hash = nextRollingHash(hash, b.bytes[offset - 1], b.bytes[offset + length - 1], power)
-                        packed[offset] = packHashOffset(hash, offset)
+            if (a.bytes.size < length) continue
+            for (bIndex in aIndex + 1 until files.size) {
+                val b = files[bIndex]
+                val packed = indexes[bIndex] ?: continue
+                var pairCount = 0
+                val power = rollingPower(length)
+                var hash = initialRollingHash(a.bytes, length)
+                val aCount = a.bytes.size - length + 1
+                for (offsetA in 0 until aCount) {
+                    if (offsetA > 0) {
+                        hash = nextRollingHash(hash, a.bytes[offsetA - 1], a.bytes[offsetA + length - 1], power)
                     }
-                    java.util.Arrays.sort(packed)
-
-                    hash = initialRollingHash(a.bytes, length)
-                    var pairCount = 0
-                    val aCount = a.bytes.size - length + 1
-                    for (offsetA in 0 until aCount) {
-                        if (offsetA > 0) {
-                            hash = nextRollingHash(hash, a.bytes[offsetA - 1], a.bytes[offsetA + length - 1], power)
-                        }
-                        val lower = lowerBoundPacked(packed, hash)
-                        val upper = upperBoundPacked(packed, hash)
-                        var cursor = lower
-                        var checked = 0
-                        while (cursor < upper && checked < 8) {
-                            val offsetB = (packed[cursor] and 0xFFFFFFFFL).toInt()
-                            if (sameBytes(a.bytes, offsetA, b.bytes, offsetB, length)) {
-                                val diversity = byteDiversity(a.bytes, offsetA, length)
-                                if (diversity >= 10) {
+                    val lower = lowerBoundPacked(packed, hash)
+                    val upper = upperBoundPacked(packed, hash)
+                    var cursor = lower
+                    var checked = 0
+                    while (cursor < upper && checked < 8) {
+                        val offsetB = (packed[cursor] and 0xFFFFFFFFL).toInt()
+                        if (sameBytes(a.bytes, offsetA, b.bytes, offsetB, length)) {
+                            val diversity = byteDiversity(a.bytes, offsetA, length)
+                            if (diversity >= 10) {
+                                for (layout in layouts) {
+                                    val (rows, columns, bytesPerCell) = layout
                                     val score = diversity * 3 +
                                         (if (bytesPerCell == 2) 2 else 0) +
-                                        (if (shape.rows == shape.columns) 2 else 0)
+                                        (if (rows == columns) 2 else 0)
                                     found.add(
                                         ExactMatrixMatch(
                                             a.name, b.name, offsetA, offsetB,
-                                            shape.rows, shape.columns, bytesPerCell, diversity, score
+                                            rows, columns, bytesPerCell, diversity, score
                                         )
                                     )
-                                    pairCount++
                                 }
+                                pairCount++
                             }
-                            cursor++
-                            checked++
                         }
-                        if (pairCount >= maxResultsPerPair) break
+                        cursor++
+                        checked++
                     }
+                    if (pairCount >= 120) break
                 }
             }
         }
@@ -130,45 +128,19 @@ private fun findExactMatrixCandidates(files: List<Firmware>): List<ExactMatrixMa
     return selected.sortedByDescending { it.score }.take(100)
 }
 
-private fun packHashOffset(hash: Int, offset: Int): Long =
-    ((hash.toLong() and 0xFFFFFFFFL) shl 32) or (offset.toLong() and 0xFFFFFFFFL)
-
-private fun lowerBoundPacked(values: LongArray, hash: Int): Int {
-    val key = (hash.toLong() and 0xFFFFFFFFL) shl 32
-    var low = 0
-    var high = values.size
-    while (low < high) {
-        val mid = (low + high) ushr 1
-        if (values[mid] < key) low = mid + 1 else high = mid
+private fun buildPackedIndex(bytes: ByteArray, length: Int): LongArray {
+    val count = bytes.size - length + 1
+    val packed = LongArray(count)
+    val power = rollingPower(length)
+    var hash = initialRollingHash(bytes, length)
+    packed[0] = packHashOffset(hash, 0)
+    for (offset in 1 until count) {
+        hash = nextRollingHash(hash, bytes[offset - 1], bytes[offset + length - 1], power)
+        packed[offset] = packHashOffset(hash, offset)
     }
-    return low
+    java.util.Arrays.sort(packed)
+    return packed
 }
-
-private fun upperBoundPacked(values: LongArray, hash: Int): Int {
-    val key = ((hash.toLong() and 0xFFFFFFFFL) shl 32) or 0xFFFFFFFFL
-    var low = 0
-    var high = values.size
-    while (low < high) {
-        val mid = (low + high) ushr 1
-        if (values[mid] <= key) low = mid + 1 else high = mid
-    }
-    return low
-}
-
-private fun rollingPower(length: Int): Int {
-    var value = 1
-    repeat(length - 1) { value *= 257 }
-    return value
-}
-
-private fun initialRollingHash(bytes: ByteArray, length: Int): Int {
-    var value = 0
-    for (i in 0 until length) value = value * 257 + (bytes[i].toInt() and 0xFF)
-    return value
-}
-
-private fun nextRollingHash(hash: Int, outgoing: Byte, incoming: Byte, power: Int): Int =
-    (hash - (outgoing.toInt() and 0xFF) * power) * 257 + (incoming.toInt() and 0xFF)
 
 private fun sameBytes(a: ByteArray, offsetA: Int, b: ByteArray, offsetB: Int, length: Int): Boolean {
     for (i in 0 until length) if (a[offsetA + i] != b[offsetB + i]) return false
