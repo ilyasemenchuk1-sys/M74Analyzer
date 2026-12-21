@@ -8,6 +8,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -15,6 +16,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -62,7 +64,7 @@ private fun M74App(load: (Uri) -> Firmware?) {
         Column(Modifier.fillMaxSize().background(bg).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("M74 ANALYZER", color = accent, fontSize = 25.sp)
             ElmDiagnostics()
-            Text("Анализатор BIN • версия 1.6", color = Color.LightGray)
+            Text("Анализатор BIN • версия 1.9", color = Color.LightGray)
             Card(colors = CardDefaults.cardColors(containerColor = panel)) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("ФАЙЛ ПРОШИВКИ", color = accent)
@@ -85,6 +87,7 @@ private fun M74App(load: (Uri) -> Firmware?) {
                         Text(hexDump(first!!.bytes), fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 15.sp)
                     }
                 }
+                RawDataViewer(first!!.bytes, panel, accent)
                 Card(colors = CardDefaults.cardColors(containerColor = panel)) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("СТРУКТУРА ФАЙЛА", color = accent)
@@ -151,6 +154,80 @@ private fun M74App(load: (Uri) -> Firmware?) {
             }
             Text(status, color = Color.LightGray, fontSize = 12.sp)
             Text("Важно: программа пока только анализирует файлы. Она не определяет автоматически калибровки и не записывает прошивку в ЭБУ. Перед любыми изменениями сохраняйте оригинал.", color = Color(0xFFFFC078), fontSize = 12.sp)
+        }
+    }
+}
+
+@Composable
+private fun RawDataViewer(bytes: ByteArray, panel: Color, accent: Color) {
+    var offsetText by remember { mutableStateOf("0") }
+    var width by remember { mutableIntStateOf(1) }
+    var littleEndian by remember { mutableStateOf(true) }
+    var signed by remember { mutableStateOf(false) }
+    val start = offsetText.trim().removePrefix("0x").removePrefix("0X").toLongOrNull(16)
+        ?.takeIf { it >= 0L && it < bytes.size }?.toInt()
+    val values = remember(bytes, start, width, littleEndian, signed) {
+        if (start == null) emptyList() else (0 until 32).mapNotNull { n ->
+            val pos = start + n * width
+            if (pos + width > bytes.size) null else {
+                var raw = 0L
+                for (j in 0 until width) {
+                    val index = if (littleEndian) pos + width - 1 - j else pos + j
+                    raw = (raw shl 8) or (bytes[index].toLong() and 255L)
+                }
+                val value = if (signed) {
+                    val bits = width * 8
+                    if ((raw and (1L shl (bits - 1))) != 0L) raw - (1L shl bits) else raw
+                } else raw
+                value
+            }
+        }
+    }
+    Card(colors = CardDefaults.cardColors(containerColor = panel)) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("РУЧНОЙ ПРОСМОТР ДАННЫХ", color = accent)
+            Text("Укажи смещение в HEX. Это просмотр сырых чисел, не распознанная карта ЭБУ.", color = Color(0xFFFFC078), fontSize = 12.sp)
+            OutlinedTextField(
+                value = offsetText,
+                onValueChange = { offsetText = it.filter { ch -> ch.isDigit() || ch in "abcdefABCDEFxX" }.take(8) },
+                label = { Text("Смещение HEX, например 8A000") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(1, 2, 4).forEach { size ->
+                    if (width == size) Button(onClick = { width = size }) { Text("$size байт") }
+                    else OutlinedButton(onClick = { width = size }) { Text("$size байт") }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedButton(onClick = { littleEndian = !littleEndian }) { Text(if (littleEndian) "LE" else "BE") }
+                OutlinedButton(onClick = { signed = !signed }) { Text(if (signed) "Со знаком" else "Без знака") }
+            }
+            if (start == null) {
+                Text("Введи корректное смещение внутри файла (0–\${(bytes.size - 1).coerceAtLeast(0).toString(16).uppercase()}).")
+            } else {
+                Text("Диапазон: %08X–%08X".format(start, (start + values.size * width - 1).coerceAtMost(bytes.lastIndex)), fontFamily = FontFamily.Monospace)
+                Text(values.mapIndexed { i, v -> "%02d  %08X  %d".format(i, start + i * width, v) }.joinToString("\n"), fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 15.sp)
+                if (values.size > 1) {
+                    val minV = values.minOrNull()!!.toDouble()
+                    val maxV = values.maxOrNull()!!.toDouble()
+                    val span = (maxV - minV).takeIf { it > 0.0 } ?: 1.0
+                    Canvas(Modifier.fillMaxWidth().height(120.dp)) {
+                        val points = values.mapIndexed { i, v ->
+                            Offset(
+                                x = if (values.size == 1) 0f else i.toFloat() / (values.size - 1) * size.width,
+                                y = size.height - ((v.toDouble() - minV) / span * size.height).toFloat()
+                            )
+                        }
+                        points.zipWithNext().forEach { (a, b) ->
+                            drawLine(accent, a, b, strokeWidth = 3f)
+                        }
+                        points.forEach { drawCircle(accent, radius = 3f, center = it) }
+                    }
+                    Text("График 32 значений • min $minV • max $maxV", fontSize = 11.sp, color = Color.LightGray)
+                }
+            }
         }
     }
 }
