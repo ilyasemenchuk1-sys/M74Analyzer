@@ -503,9 +503,9 @@ private fun BatchFirmwareCard(files: List<Firmware>, panel: Color, accent: Color
             if (files.isEmpty()) Text("Файлы не добавлены.", color = Color.LightGray)
             else {
                 val pairCount = files.size * (files.size - 1) / 2
-                Text("Файлов: \${files.size} • сравнений: $pairCount", color = accent)
+                Text("Файлов: ${files.size} • сравнений: $pairCount", color = accent)
                 files.forEachIndexed { i, fw ->
-                    Text("#\${i + 1} \${fw.name} • \${fw.bytes.size} байт • CRC32 \${crc32(fw.bytes)}", fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                    Text("#${i + 1} ${fw.name} • ${fw.bytes.size} байт • CRC32 ${crc32(fw.bytes)}", fontSize = 11.sp, fontFamily = FontFamily.Monospace)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = { report = buildBatchReport(files) }) { Text("Сравнить весь пакет") }
@@ -532,12 +532,12 @@ private fun BatchFirmwareCard(files: List<Firmware>, panel: Color, accent: Color
 private fun buildBatchReport(files: List<Firmware>): String = buildString {
     appendLine("M74 ANALYZER — ПАКЕТНЫЙ АНАЛИЗ")
     val pairCount = files.size * (files.size - 1) / 2
-    appendLine("Файлов: \${files.size}; попарных сравнений: $pairCount")
+    appendLine("Файлов: ${files.size}; попарных сравнений: $pairCount")
     files.forEachIndexed { i, fw ->
         appendLine()
-        appendLine("#\${i + 1} \${fw.name}")
-        appendLine("Размер: \${fw.bytes.size}; CRC32: \${crc32(fw.bytes)}; SHA-256: \${sha256(fw.bytes)}")
-        appendLine("Маркеры: \${extractFirmwareMarkers(fw.bytes)}")
+        appendLine("#${i + 1} ${fw.name}")
+        appendLine("Размер: ${fw.bytes.size}; CRC32: ${crc32(fw.bytes)}; SHA-256: ${sha256(fw.bytes)}")
+        appendLine("Маркеры: ${extractFirmwareMarkers(fw.bytes)}")
     }
     appendLine()
     appendLine("ПОПАРНЫЕ СРАВНЕНИЯ")
@@ -546,7 +546,7 @@ private fun buildBatchReport(files: List<Firmware>): String = buildString {
         val b = files[j]
         val common = minOf(a.bytes.size, b.bytes.size)
         val changed = (0 until common).count { a.bytes[it] != b.bytes[it] }
-        appendLine("\${a.name} ↔ \${b.name}: общая область $common байт; различий $changed; разница размера \${b.bytes.size - a.bytes.size}")
+        appendLine("${a.name} ↔ ${b.name}: общая область $common байт; различий $changed; разница размера ${b.bytes.size - a.bytes.size}")
     }
     appendLine()
     appendLine("ОГРАНИЧЕНИЯ: статистика байтов не идентифицирует карты. Отличия могут относиться к коду, данным, идентификаторам или заполнителям.")
@@ -608,10 +608,10 @@ private fun buildContextWindowReport(first: Firmware, second: Firmware, aOffset:
     }
     return buildString {
         appendLine("КОНТЕКСТНЫЙ ОТЧЁТ")
-        appendLine("\${first.name}: центр 0x%06X, окно 0x%06X..0x%06X".format(aOffset, aStart, aStart + a.size - 1))
-        appendLine("\${second.name}: центр 0x%06X, окно 0x%06X..0x%06X".format(bOffset, bStart, bStart + b.size - 1))
+        appendLine("${first.name}: центр 0x%06X, окно 0x%06X..0x%06X".format(aOffset, aStart, aStart + a.size - 1))
+        appendLine("${second.name}: центр 0x%06X, окно 0x%06X..0x%06X".format(bOffset, bStart, bStart + b.size - 1))
         appendLine("Сопоставлено по относительному смещению: $common байт")
-        appendLine("Различий: $changed; совпало: \${common - changed}; самая длинная серия совпадений: $longest байт")
+        appendLine("Различий: $changed; совпало: ${common - changed}; самая длинная серия совпадений: $longest байт")
         appendLine()
         appendLine("ПЕРВЫЙ BIN")
         append(dump(a, aStart))
