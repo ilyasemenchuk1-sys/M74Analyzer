@@ -299,6 +299,62 @@ private fun buildMatrixComparisonReport(
     }
 }
 
+
+private fun buildByteDiffReport(
+    first: ByteArray,
+    second: ByteArray,
+    firstName: String?,
+    secondName: String?
+): String {
+    val common = minOf(first.size, second.size)
+    val changedOffsets = (0 until common).filter { first[it] != second[it] }
+    val size = max(first.size, second.size)
+    val allChanged = (changedOffsets + (common until size)).distinct().sorted()
+    val clusters = ArrayList<MutableList<Int>>()
+    allChanged.forEach { offset ->
+        val last = clusters.lastOrNull()
+        if (last == null || offset - last.last() > 17) clusters.add(mutableListOf(offset))
+        else last.add(offset)
+    }
+    fun byteAt(bytes: ByteArray, offset: Int): String =
+        if (offset in bytes.indices) "%02X".format(bytes[offset].toInt() and 0xFF) else "--"
+    return buildString {
+        appendLine("M74 ANALYZER — ПОБАЙТОВОЕ СРАВНЕНИЕ BIN")
+        appendLine("Первый BIN: ${firstName ?: "first.bin"}")
+        appendLine("Второй BIN: ${secondName ?: "second.bin"}")
+        appendLine("Размеры: ${first.size} / ${second.size} байт")
+        appendLine("Различающихся байт в общей области: ${changedOffsets.size}")
+        appendLine("Разница размера: ${second.size - first.size} байт")
+        appendLine("Групп различий с контекстом: ${clusters.size}")
+        appendLine()
+        if (allChanged.isEmpty()) {
+            appendLine("Бинарные данные полностью совпадают.")
+        } else {
+            clusters.forEachIndexed { index, offsets ->
+                val firstDiff = offsets.first()
+                val lastDiff = offsets.last()
+                val from = (firstDiff - 8).coerceAtLeast(0)
+                val to = (lastDiff + 8).coerceAtMost(size - 1)
+                val changedSet = offsets.toHashSet()
+                appendLine("ГРУППА ${index + 1}: 0x%06X..0x%06X; изменённых байт: ${offsets.size}".format(firstDiff, lastDiff))
+                appendLine("Смещение       BIN 1  BIN 2  Статус")
+                val shownEnd = minOf(to, from + 255)
+                for (offset in from..shownEnd) {
+                    appendLine("0x%06X       %s     %s     %s".format(
+                        offset, byteAt(first, offset), byteAt(second, offset),
+                        if (offset in changedSet) "ИЗМЕНЁН" else "контекст"
+                    ))
+                }
+                if (shownEnd < to) appendLine("… контекст сокращён; полный диапазон до 0x%06X".format(to))
+                appendLine()
+            }
+        }
+        appendLine("ОГРАНИЧЕНИЯ")
+        appendLine("Отчёт показывает только различия байтов и соседний контекст. Он не определяет, являются ли байты калибровками, кодом, контрольными суммами или служебными данными.")
+        appendLine("Не изменяет исходные BIN и не формирует прошивку для записи в ЭБУ.")
+    }
+}
+
 private fun heatColor(value: Int, min: Int, max: Int): Color {
     val t = if (max == min) 0f else ((value - min).toFloat() / (max - min)).coerceIn(0f, 1f)
     return if (t < 0.5f) {
@@ -389,6 +445,15 @@ internal fun CalibrationCandidateCard(
                         }
                         context.startActivity(Intent.createChooser(intent, "Сохранить или отправить сравнение"))
                     }) { Text("Экспортировать сравнение матриц") }
+                    Button(onClick = {
+                        val diffText = buildByteDiffReport(bytes, secondBytes, null, secondName)
+                        val intent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_SUBJECT, "M74 Analyzer — побайтовое сравнение BIN")
+                            putExtra(Intent.EXTRA_TEXT, diffText)
+                        }
+                        context.startActivity(Intent.createChooser(intent, "Сохранить или отправить побайтовый отчёт"))
+                    }) { Text("Экспортировать побайтовые различия") }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(enabled = selected > 0, onClick = {
