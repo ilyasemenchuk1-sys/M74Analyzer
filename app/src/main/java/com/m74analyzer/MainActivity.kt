@@ -23,7 +23,7 @@ import androidx.compose.ui.unit.sp
 import java.security.MessageDigest
 import java.util.zip.CRC32
 
-private data class Firmware(val name: String, val bytes: ByteArray)
+internal data class Firmware(val name: String, val bytes: ByteArray)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -75,6 +75,7 @@ private fun M74App(load: (Uri) -> Firmware?) {
             ElmDiagnostics()
             Text("Анализатор прошивок M74", color = Color.LightGray)
             BatchFirmwareCard(batch, panel, accent, onPick = { multiPicker.launch(arrayOf("*/*")) }, onClear = { batch = emptyList() })
+            DifferenceRegionCard(batch, panel, accent)
             Card(colors = CardDefaults.cardColors(containerColor = panel)) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("ФАЙЛ ПРОШИВКИ", color = accent)
