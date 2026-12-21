@@ -142,6 +142,58 @@ private fun buildPackedIndex(bytes: ByteArray, length: Int): LongArray {
     return packed
 }
 
+private const val ROLLING_BASE = 257L
+private const val ROLLING_MASK = 0x7FFFFFFFL
+
+private fun rollingPower(length: Int): Long {
+    var value = 1L
+    repeat((length - 1).coerceAtLeast(0)) {
+        value = (value * ROLLING_BASE) and ROLLING_MASK
+    }
+    return value
+}
+
+private fun initialRollingHash(bytes: ByteArray, length: Int): Long {
+    var hash = 0L
+    for (i in 0 until length) {
+        hash = (hash * ROLLING_BASE + (bytes[i].toInt() and 0xFF)) and ROLLING_MASK
+    }
+    return hash
+}
+
+private fun nextRollingHash(hash: Long, outgoing: Byte, incoming: Byte, power: Long): Long {
+    val removed = ((outgoing.toInt() and 0xFF) * power) and ROLLING_MASK
+    return (((hash - removed) and ROLLING_MASK) * ROLLING_BASE +
+        (incoming.toInt() and 0xFF)) and ROLLING_MASK
+}
+
+private fun packHashOffset(hash: Long, offset: Int): Long =
+    ((hash and ROLLING_MASK) shl 32) or (offset.toLong() and 0xFFFFFFFFL)
+
+private fun lowerBoundPacked(values: LongArray, hash: Long): Int {
+    val target = hash and ROLLING_MASK
+    var low = 0
+    var high = values.size
+    while (low < high) {
+        val mid = (low + high) ushr 1
+        val current = values[mid] ushr 32
+        if (current < target) low = mid + 1 else high = mid
+    }
+    return low
+}
+
+private fun upperBoundPacked(values: LongArray, hash: Long): Int {
+    val target = hash and ROLLING_MASK
+    var low = 0
+    var high = values.size
+    while (low < high) {
+        val mid = (low + high) ushr 1
+        val current = values[mid] ushr 32
+        if (current <= target) low = mid + 1 else high = mid
+    }
+    return low
+}
+
 private fun sameBytes(a: ByteArray, offsetA: Int, b: ByteArray, offsetB: Int, length: Int): Boolean {
     for (i in 0 until length) if (a[offsetA + i] != b[offsetB + i]) return false
     return true
