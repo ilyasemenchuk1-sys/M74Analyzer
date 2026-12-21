@@ -87,6 +87,7 @@ private fun M74App(load: (Uri) -> Firmware?) {
                         Text(hexDump(first!!.bytes), fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 15.sp)
                     }
                 }
+                FirmwareIdentityCard(first!!.bytes, panel, accent)
                 RawDataViewer(first!!.bytes, panel, accent)
                 FirmwareEditor(first!!.bytes, panel, accent)
                 Card(colors = CardDefaults.cardColors(containerColor = panel)) {
