@@ -237,6 +237,68 @@ private fun readMatrix(bytes: ByteArray, offset: Int, width: Int, dimension: Int
     return IntArray(dimension * dimension) { i -> readCell(bytes, offset + i * width, width, bigEndian) }
 }
 
+private fun buildMatrixComparisonReport(
+    first: ByteArray,
+    second: ByteArray,
+    firstName: String?,
+    secondName: String?,
+    candidates: List<MapCandidate>
+): String {
+    val otherCandidates = scanCalibrationCandidates(second)
+    return buildString {
+        appendLine("M74 ANALYZER — СРАВНЕНИЕ КАНДИДАТОВ-МАТРИЦ")
+        appendLine("Первый BIN: ${firstName ?: "first.bin"}")
+        appendLine("Второй BIN: ${secondName ?: "second.bin"}")
+        appendLine("Дата: ${java.time.LocalDateTime.now()}")
+        appendLine()
+        appendLine("СРАВНЕНИЕ ПО СОПОСТАВЛЕННЫМ МАТРИЦАМ")
+        var matchedCount = 0
+        var changedMaps = 0
+        candidates.forEachIndexed { index, a ->
+            val b = otherCandidates
+                .filter { it.width == a.width && it.dimension == a.dimension && it.bigEndian == a.bigEndian }
+                .minByOrNull { abs(it.offset - a.offset) }
+                ?.takeIf { abs(it.offset - a.offset) <= max(a.byteCount, 256) }
+            appendLine()
+            appendLine("#${index + 1}  ${a.dimension}x${a.dimension}  ${a.width * 8}-бит  ${if (a.bigEndian) "BE" else "LE"}")
+            if (b == null) {
+                appendLine("Совпадающая матрица во втором BIN не найдена.")
+                return@forEachIndexed
+            }
+            val left = readMatrix(first, a.offset, a.width, a.dimension, a.bigEndian)
+            val right = readMatrix(second, b.offset, b.width, b.dimension, b.bigEndian)
+            if (left == null || right == null || left.size != right.size) {
+                appendLine("Не удалось прочитать обе матрицы целиком.")
+                return@forEachIndexed
+            }
+            matchedCount++
+            val deltas = left.indices.map { right[it] - left[it] }
+            val changed = deltas.count { it != 0 }
+            if (changed > 0) changedMaps++
+            val absolute = deltas.map { abs(it) }
+            appendLine("Смещение: 0x%06X → 0x%06X".format(a.offset, b.offset))
+            appendLine("Изменено ячеек: $changed из ${left.size} (${"%.1f".format(java.util.Locale.US, changed * 100.0 / left.size)}%)")
+            appendLine("Максимальная |Δ|: ${absolute.maxOrNull() ?: 0}")
+            appendLine("Средняя |Δ|: ${"%.2f".format(java.util.Locale.US, absolute.average())}")
+            appendLine("Диапазон первого BIN: ${left.minOrNull()}..${left.maxOrNull()}")
+            appendLine("Диапазон второго BIN: ${right.minOrNull()}..${right.maxOrNull()}")
+            if (changed > 0) {
+                appendLine("Изменённые ячейки (строка, столбец: было → стало, Δ):")
+                deltas.forEachIndexed { cell, delta ->
+                    if (delta != 0) {
+                        appendLine("  ${cell / a.dimension + 1},${cell % a.dimension + 1}: ${left[cell]} → ${right[cell]} (${if (delta > 0) "+" else ""}$delta)")
+                    }
+                }
+            } else {
+                appendLine("Значения матрицы совпадают.")
+            }
+        }
+        appendLine()
+        appendLine("ИТОГО: сопоставлено ${matchedCount} из ${candidates.size}; матриц с отличиями: $changedMaps.")
+        appendLine("Важно: это сравнение сырых чисел по эвристически найденным участкам. Оно не определяет назначение таблиц, физические единицы или корректность калибровки.")
+    }
+}
+
 private fun heatColor(value: Int, min: Int, max: Int): Color {
     val t = if (max == min) 0f else ((value - min).toFloat() / (max - min)).coerceIn(0f, 1f)
     return if (t < 0.5f) {
@@ -266,9 +328,17 @@ internal fun CalibrationCandidateCard(
 
     val candidate = candidates.getOrNull(selected)
     val matrix = candidate?.let { readMatrix(bytes, it.offset, displayWidth, displayDimension, bigEndian) }
-    val comparison = candidate?.let { secondBytes?.let { other ->
-        readMatrix(other, it.offset, displayWidth, displayDimension, bigEndian)
-    } }
+    val matchedCandidate = candidate?.let { current ->
+        secondBytes?.let { other ->
+            scanCalibrationCandidates(other)
+                .filter { it.width == current.width && it.dimension == current.dimension && it.bigEndian == current.bigEndian }
+                .minByOrNull { abs(it.offset - current.offset) }
+                ?.takeIf { abs(it.offset - current.offset) <= max(current.byteCount, 256) }
+        }
+    }
+    val comparison = matchedCandidate?.let { match ->
+        secondBytes?.let { other -> readMatrix(other, match.offset, displayWidth, displayDimension, bigEndian) }
+    }
     val minValue = matrix?.minOrNull() ?: 0
     val maxValue = matrix?.maxOrNull() ?: 0
     val changed = if (matrix != null && comparison != null && matrix.size == comparison.size) {
@@ -305,6 +375,19 @@ internal fun CalibrationCandidateCard(
                     }
                     context.startActivity(Intent.createChooser(intent, "Сохранить или отправить отчёт"))
                 }) { Text("Экспортировать отчёт анализа") }
+                if (secondBytes != null) {
+                    Button(onClick = {
+                        val comparisonText = buildMatrixComparisonReport(
+                            bytes, secondBytes, null, secondName, candidates
+                        )
+                        val intent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_SUBJECT, "M74 Analyzer — сравнение матриц")
+                            putExtra(Intent.EXTRA_TEXT, comparisonText)
+                        }
+                        context.startActivity(Intent.createChooser(intent, "Сохранить или отправить сравнение"))
+                    }) { Text("Экспортировать сравнение матриц") }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(enabled = selected > 0, onClick = {
                         selected--
