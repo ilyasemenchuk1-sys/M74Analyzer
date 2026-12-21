@@ -454,48 +454,51 @@ private fun buildChangedRegionAnalysisReport(
 }
 
 
-private data class ComplementPair(val offset: Int, val value: Int, val inverse: Int, val bigEndian: Boolean)
+private data class ComplementPair(val offset: Int, val littleValue: Int, val littleInverse: Int, val isPlaceholder: Boolean)
 
 private fun findComplementPairs(bytes: ByteArray): List<ComplementPair> {
     val result = ArrayList<ComplementPair>()
     fun u(pos: Int) = bytes[pos].toInt() and 0xFF
     for (offset in 0 until (bytes.size - 3).coerceAtLeast(0)) {
-        for (big in listOf(false, true)) {
-            val a = if (big) (u(offset) shl 8) or u(offset + 1) else u(offset) or (u(offset + 1) shl 8)
-            val b = if (big) (u(offset + 2) shl 8) or u(offset + 3) else u(offset + 2) or (u(offset + 3) shl 8)
-            if (b == (a xor 0xFFFF)) result.add(ComplementPair(offset, a, b, big))
+        val a = u(offset) or (u(offset + 1) shl 8)
+        val b = u(offset + 2) or (u(offset + 3) shl 8)
+        if (b == (a xor 0xFFFF)) {
+            val filler = a == 0x0000 || a == 0xFFFF || a == 0x00FF || a == 0xFF00
+            result.add(ComplementPair(offset, a, b, filler))
         }
     }
     return result
 }
 
 private fun buildStructuralPatternReport(first: ByteArray, second: ByteArray?): String {
-    fun u16(bytes: ByteArray, offset: Int, big: Boolean): Int {
-        val a = bytes[offset].toInt() and 255
-        val b = bytes[offset + 1].toInt() and 255
-        return if (big) (a shl 8) or b else a or (b shl 8)
-    }
-    fun repeatedWords(bytes: ByteArray): List<Pair<Int, List<Int>>> {
-        val positions = HashMap<Int, MutableList<Int>>()
+    fun u16(bytes: ByteArray, offset: Int) =
+        (bytes[offset].toInt() and 255) or ((bytes[offset + 1].toInt() and 255) shl 8)
+    data class RepeatedWord(val value: Int, val count: Int, val offsets: List<Int>)
+    fun repeatedWords(bytes: ByteArray): List<RepeatedWord> {
+        val counts = HashMap<Int, Int>()
+        val samples = HashMap<Int, MutableList<Int>>()
         var pos = 0
         while (pos + 1 < bytes.size) {
-            val value = u16(bytes, pos, false)
-            if (value != 0 && value != 0xFFFF) {
-                val list = positions.getOrPut(value) { ArrayList() }
-                if (list.size < 12) list.add(pos)
+            val value = u16(bytes, pos)
+            if (value != 0x0000 && value != 0xFFFF && value != 0x00FF && value != 0xFF00) {
+                counts[value] = (counts[value] ?: 0) + 1
+                val addresses = samples.getOrPut(value) { ArrayList() }
+                if (addresses.size < 8) addresses.add(pos)
             }
             pos += 2
         }
-        return positions.entries.filter { it.value.size >= 4 }
-            .sortedByDescending { it.value.size }.take(12)
-            .map { Pair(it.key, it.value.toList()) }
+        return counts.entries.asSequence().filter { it.value >= 4 }
+            .sortedByDescending { it.value }.take(12)
+            .map { RepeatedWord(it.key, it.value, samples[it.key].orEmpty()) }.toList()
     }
-    val pairs = findComplementPairs(first)
+
+    val allPairs = findComplementPairs(first)
+    val pairs = allPairs.filterNot { it.isPlaceholder }
     val secondPairs = second?.let { findComplementPairs(it) }.orEmpty()
-    val secondByKey = secondPairs.associateBy { "${it.offset}:${it.bigEndian}" }
+    val secondByOffset = secondPairs.associateBy { it.offset }
     val changedPairs = pairs.mapNotNull { a ->
-        val b = secondByKey["${a.offset}:${a.bigEndian}"]
-        if (b != null && (a.value != b.value || a.inverse != b.inverse)) Pair(a, b) else null
+        val b = secondByOffset[a.offset]
+        if (b != null && (a.littleValue != b.littleValue || a.littleInverse != b.littleInverse)) a to b else null
     }
     val repeats = repeatedWords(first)
     return buildString {
@@ -504,41 +507,78 @@ private fun buildStructuralPatternReport(first: ByteArray, second: ByteArray?): 
         if (second != null) appendLine("Второй BIN: ${second.size} байт")
         appendLine()
         appendLine("ПАРЫ «16-БИТНОЕ ЗНАЧЕНИЕ + ИНВЕРСИЯ»")
-        appendLine("Найдено в первом BIN: ${pairs.size}")
-        if (second != null) appendLine("Найдено во втором BIN: ${secondPairs.size}")
-        if (pairs.isEmpty()) appendLine("Точные соседние пары с суммой 0xFFFF не найдены.")
+        appendLine("Уникальных физических пар в первом BIN: ${allPairs.size}")
+        appendLine("После исключения заполнителей: ${pairs.size}")
+        if (second != null) {
+            appendLine("Уникальных физических пар во втором BIN: ${secondPairs.size}")
+            appendLine("Заполнителей 0000/FFFF/00FF/FF00 в первом BIN: ${allPairs.count { it.isPlaceholder }}")
+        }
+        if (pairs.isEmpty()) appendLine("Незаполненные пары не найдены.")
         pairs.take(30).forEach { p ->
-            val other = secondByKey["${p.offset}:${p.bigEndian}"]
-            val suffix = if (other != null && other.value != p.value) {
-                " | второй BIN: %04X + %04X".format(other.value, other.inverse)
-            } else if (second != null && other == null) " | пара во втором BIN не найдена" else ""
-            appendLine("0x%06X  %s  %04X + %04X%s".format(
-                p.offset, if (p.bigEndian) "BE" else "LE", p.value, p.inverse, suffix
-            ))
+            val beA = ((p.littleValue and 255) shl 8) or (p.littleValue ushr 8)
+            val beB = ((p.littleInverse and 255) shl 8) or (p.littleInverse ushr 8)
+            val other = secondByOffset[p.offset]
+            val suffix = if (other != null && (other.littleValue != p.littleValue || other.littleInverse != p.littleInverse))
+                " | второй BIN: %04X/%04X".format(other.littleValue, other.littleInverse)
+            else if (second != null && other == null) " | пара во втором BIN не найдена" else ""
+            appendLine("0x%06X  LE %04X/%04X  BE %04X/%04X%s".format(p.offset, p.littleValue, p.littleInverse, beA, beB, suffix))
         }
         if (pairs.size > 30) appendLine("… показаны первые 30 из ${pairs.size}")
         if (second != null) {
             appendLine()
-            appendLine("ПАРЫ, ИЗМЕНИВШИЕСЯ НА ТОМ ЖЕ СМЕЩЕНИИ: ${changedPairs.size}")
+            appendLine("ИЗМЕНЁННЫЕ ПАРЫ НА ТОМ ЖЕ СМЕЩЕНИИ: ${changedPairs.size}")
             changedPairs.take(20).forEach { (a, b) ->
-                appendLine("0x%06X %s: %04X/%04X → %04X/%04X".format(
-                    a.offset, if (a.bigEndian) "BE" else "LE", a.value, a.inverse, b.value, b.inverse
-                ))
+                appendLine("0x%06X LE: %04X/%04X → %04X/%04X".format(a.offset, a.littleValue, a.littleInverse, b.littleValue, b.littleInverse))
             }
+            appendLine("Пар первого BIN без совпадения во втором на том же смещении: ${pairs.count { secondByOffset[it.offset] == null }}")
         }
         appendLine()
         appendLine("ПОВТОРЯЮЩИЕСЯ 16-БИТНЫЕ LE-ЗНАЧЕНИЯ")
-        if (repeats.isEmpty()) appendLine("Повторяющихся значений (4 и более в выровненном просмотре) не найдено.")
-        repeats.forEach { (value, offsets) ->
-            appendLine("0x%04X  найдено не менее %d раз; смещения: %s".format(
-                value, offsets.size, offsets.take(8).joinToString(", ") { "0x%06X".format(it) }
-            ))
+        appendLine("Частота считается по всему файлу; ограничено только число выводимых адресов (до 8).")
+        if (repeats.isEmpty()) appendLine("Значений с частотой 4 и более не найдено.")
+        repeats.forEach { item ->
+            appendLine("0x%04X  всего %d раз; адреса: %s".format(item.value, item.count, item.offsets.joinToString(", ") { "0x%06X".format(it) }))
         }
         appendLine()
-        appendLine("КЛАССИФИКАЦИЯ")
-        appendLine("• Точная инверсия соседнего 16-битного слова — структурный признак, но не доказательство контрольной суммы.")
-        appendLine("• Повторы значений могут встречаться в коде, таблицах, заполнителях и служебных данных.")
-        appendLine("• Для определения контрольной суммы нужны известные алгоритм, диапазон расчёта и адрес поля.")
+        appendLine("ДИАГНОСТИКА ОБЛАСТИ 0x08A28A (±64 БАЙТА)")
+        val focus = 0x08A28A
+        val from = (focus - 64).coerceAtLeast(0)
+        val to = minOf(first.size, focus + 68)
+        if (focus + 3 >= first.size) appendLine("Область выходит за границы первого BIN.")
+        else {
+            val localPairs = pairs.filter { it.offset in (focus - 64)..(focus + 64) }
+            if (localPairs.isEmpty()) appendLine("В этом окне незаполненные пары не найдены.")
+            localPairs.forEach { p ->
+                val b = secondByOffset[p.offset]
+                appendLine("0x%06X: %04X/%04X".format(p.offset, p.littleValue, p.littleInverse) +
+                    if (b != null && (b.littleValue != p.littleValue || b.littleInverse != p.littleInverse))
+                        " → %04X/%04X".format(b.littleValue, b.littleInverse) else "")
+            }
+            appendLine("Контекст первого BIN:")
+            var pos = from
+            while (pos < to) {
+                val lineEnd = minOf(pos + 16, to)
+                appendLine("  %06X  %s".format(pos, (pos until lineEnd).joinToString(" ") { "%02X".format(first[it].toInt() and 255) }))
+                pos = lineEnd
+            }
+            if (second != null && focus + 3 < second.size) {
+                appendLine("Контекст второго BIN:")
+                pos = from
+                val secondTo = minOf(second.size, focus + 68)
+                while (pos < secondTo) {
+                    val lineEnd = minOf(pos + 16, secondTo)
+                    appendLine("  %06X  %s".format(pos, (pos until lineEnd).joinToString(" ") { "%02X".format(second[it].toInt() and 255) }))
+                    pos = lineEnd
+                }
+            }
+        }
+        appendLine()
+        appendLine("КЛАССИФИКАЦИЯ И ОГРАНИЧЕНИЯ")
+        appendLine("• LE и BE показаны в одной строке: это два прочтения одной физической последовательности байтов, не две независимые пары.")
+        appendLine("• Заполнители 0000, FFFF, 00FF и FF00 исключены из основного списка.")
+        appendLine("• Повторы считаются полностью; ограничено только число отображаемых адресов.")
+        appendLine("• Область 0x08A28A выделена для изучения; назначение структуры неизвестно.")
+        appendLine("• Подозрение на служебную/контрольную структуру не подтверждает checksum: нужны алгоритм, диапазон расчёта и адрес поля.")
         appendLine("BIN не изменяются. Отчёт не создаёт прошивку для записи в ЭБУ.")
     }
 }
