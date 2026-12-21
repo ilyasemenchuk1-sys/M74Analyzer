@@ -530,12 +530,12 @@ private fun BatchFirmwareCard(files: List<Firmware>, panel: Color, accent: Color
 
 private fun buildBatchReport(files: List<Firmware>): String = buildString {
     appendLine("M74 ANALYZER — ПАКЕТНЫЙ АНАЛИЗ")
-    appendLine("Файлов: \${files.size}; попарных сравнений: \${files.size * (files.size - 1) / 2}")
+    appendLine("Файлов: $files.size}; попарных сравнений: $files.size * (files.size - 1) / 2}")
     files.forEachIndexed { i, fw ->
         appendLine()
-        appendLine("#\${i + 1} \${fw.name}")
-        appendLine("Размер: \${fw.bytes.size}; CRC32: \${crc32(fw.bytes)}; SHA-256: \${sha256(fw.bytes)}")
-        appendLine("Маркеры: \${extractFirmwareMarkers(fw.bytes)}")
+        appendLine("#$i + 1} $fw.name}")
+        appendLine("Размер: $fw.bytes.size}; CRC32: $crc32(fw.bytes)}; SHA-256: $sha256(fw.bytes)}")
+        appendLine("Маркеры: $extractFirmwareMarkers(fw.bytes)}")
     }
     appendLine()
     appendLine("ПОПАРНЫЕ СРАВНЕНИЯ")
@@ -543,7 +543,7 @@ private fun buildBatchReport(files: List<Firmware>): String = buildString {
         val a = files[i]; val b = files[j]
         val common = minOf(a.bytes.size, b.bytes.size)
         val changed = (0 until common).count { a.bytes[it] != b.bytes[it] }
-        appendLine("\${a.name} ↔ \${b.name}: общая область $common байт; различий $changed; разница размера \${b.bytes.size - a.bytes.size}")
+        appendLine("$a.name} ↔ $b.name}: общая область $common байт; различий $changed; разница размера $b.bytes.size - a.bytes.size}")
     }
     appendLine()
     appendLine("ОГРАНИЧЕНИЯ: статистика байтов не идентифицирует карты. Отличия могут относиться к коду, данным, идентификаторам или заполнителям.")
