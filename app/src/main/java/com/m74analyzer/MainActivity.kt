@@ -77,6 +77,7 @@ private fun M74App(load: (Uri) -> Firmware?) {
             BatchFirmwareCard(batch, panel, accent, onPick = { multiPicker.launch(arrayOf("*/*")) }, onClear = { batch = emptyList() })
             DifferenceRegionCard(batch, panel, accent)
             CrossFirmwareDifferenceCard(batch, panel, accent)
+            ExactMatrixMatchCard(batch, panel, accent)
             Card(colors = CardDefaults.cardColors(containerColor = panel)) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("ФАЙЛ ПРОШИВКИ", color = accent)
