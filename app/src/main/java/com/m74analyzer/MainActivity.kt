@@ -131,6 +131,8 @@ private fun M74App(load: (Uri) -> Firmware?) {
                             Text(if (offsets.isEmpty()) "В общей части отличий нет" else offsets.joinToString("\n") { i ->
                                 "%08X: %02X → %02X".format(i, a[i].toInt() and 255, b[i].toInt() and 255)
                             }, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                            Text("ГРУППЫ ОТЛИЧИЙ", color = accent)
+                            Text(differenceRangesReport(a, b), fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 16.sp)
                         }
                     }
                 }
@@ -241,12 +243,12 @@ private fun pointerSequenceReport(bytes: ByteArray): String {
     if (merged.isEmpty()) return "Выровненные последовательности не найдены"
     val out = StringBuilder()
     merged.sortedByDescending { it.end - it.start }.take(10).forEach { region ->
-        val interpretations = region.runs.distinctBy { "\${it.be}:\${it.step}:\${it.count}" }
+        val interpretations = region.runs.distinctBy { "${it.be}:${it.step}:${it.count}" }
             .take(4).joinToString(" / ") { r ->
                 (if (r.be) "BE" else "LE") + " шаг +%X (%d слов)".format(r.step, r.count)
             }
         out.append("%08X-%08X  ".format(region.start, region.end))
-            .append("\${(region.end - region.start + 1) / 4} слов\n")
+            .append("${(region.end - region.start + 1) / 4} слов\n")
             .append(interpretations)
             .append("\nHEX всего участка:\n")
         var pos = region.start
@@ -287,7 +289,7 @@ private fun repeatingPatternReport(bytes: ByteArray): String {
             } else pos++
         }
     }
-    val unique = found.distinctBy { "\${it.period}:\${it.start}:\${it.end}" }
+    val unique = found.distinctBy { "${it.period}:${it.start}:${it.end}" }
         .sortedWith(compareByDescending<Pattern> { it.repeats * it.period }.thenBy { it.start })
         .take(8)
     if (unique.isEmpty()) return "Длинные повторяющиеся шаблоны не найдены"
@@ -296,4 +298,35 @@ private fun repeatingPatternReport(bytes: ByteArray): String {
             p.start, p.end, p.period, p.repeats, p.sample
         )
     }
+}
+
+private fun differenceRangesReport(a: ByteArray, b: ByteArray): String {
+    val common = minOf(a.size, b.size)
+    val ranges = mutableListOf<Pair<Int, Int>>()
+    var i = 0
+    while (i < common) {
+        if (a[i] == b[i]) {
+            i++
+            continue
+        }
+        val start = i
+        while (i < common && a[i] != b[i]) i++
+        ranges.add(Pair(start, i - 1))
+    }
+    if (ranges.isEmpty() && a.size == b.size) return "Различий нет"
+    val out = StringBuilder()
+    ranges.take(20).forEach { range ->
+        val count = range.second - range.first + 1
+        out.append("%08X-%08X  байт: %d\n".format(range.first, range.second, count))
+        val previewEnd = minOf(range.second + 1, range.first + 8)
+        for (pos in range.first until previewEnd) {
+            out.append("%08X  %02X -> %02X\n".format(
+                pos, a[pos].toInt() and 255, b[pos].toInt() and 255
+            ))
+        }
+        if (count > 8) out.append("... ещё ").append(count - 8).append(" байт\n")
+    }
+    if (ranges.size > 20) out.append("Показаны первые 20 групп из ").append(ranges.size).append("\n")
+    if (a.size != b.size) out.append("Хвост отличается по длине: ").append(a.size).append(" / ").append(b.size).append(" байт\n")
+    return out.toString().trimEnd()
 }
