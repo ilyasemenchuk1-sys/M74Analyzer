@@ -8,6 +8,8 @@ import android.bluetooth.BluetoothSocket
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -126,35 +128,37 @@ private class ElmSession(private val context: Context) {
     ) {
         disconnect()
         running = true
+        val mainHandler = Handler(Looper.getMainLooper())
         thread(name = "ELM327-io") {
             try {
                 val s = device.createRfcommSocketToServiceRecord(sppUuid)
                 socket = s
                 s.connect()
-                s.soTimeout = 2500
                 command(s, "ATZ", 4000)
                 command(s, "ATE0")
                 command(s, "ATL0")
                 command(s, "ATS0")
                 val protocol = command(s, "ATSP0")
-                onStatus("Адаптер отвечает. Автоопределение протокола запрошено.")
+                mainHandler.post { onStatus("Адаптер отвечает. Автоопределение протокола запрошено.") }
                 val name = try { device.name ?: device.address } catch (_: SecurityException) { "ELM327" }
-                onConnected(name)
+                mainHandler.post { onConnected(name) }
                 while (running && s.isConnected) {
                     val rpm = pid(s, "0C") { a, b -> ((a * 256 + b) / 4).toString() }
                     val temp = pid(s, "05") { a, _ -> (a - 40).toString() }
                     val speed = pid(s, "0D") { a, _ -> a.toString() }
                     val throttle = pid(s, "11") { a, _ -> "%.1f".format(java.util.Locale.US, a * 100.0 / 255.0) }
-                    onReading(ElmReading(rpm ?: "—", temp ?: "—", speed ?: "—", throttle ?: "—"))
+                    val snapshot = ElmReading(rpm ?: "—", temp ?: "—", speed ?: "—", throttle ?: "—")
+                    mainHandler.post { if (running) onReading(snapshot) }
                     Thread.sleep(500)
                 }
             } catch (e: Exception) {
-                onStatus("Ошибка ELM327: ${e.message ?: e.javaClass.simpleName}")
+                val message = "Ошибка ELM327: ${e.message ?: e.javaClass.simpleName}"
+                mainHandler.post { onStatus(message) }
             } finally {
                 running = false
                 try { socket?.close() } catch (_: IOException) {}
                 socket = null
-                onFinished()
+                mainHandler.post { onFinished() }
             }
         }
     }
@@ -172,20 +176,23 @@ private class ElmSession(private val context: Context) {
     }
 
     private fun command(s: BluetoothSocket, text: String, timeout: Int = 1500): String {
-        s.soTimeout = timeout
         s.outputStream.write((text + "\r").toByteArray(Charsets.US_ASCII))
         s.outputStream.flush()
         val out = StringBuilder()
         val input = s.inputStream
-        while (true) {
-            val value = input.read()
-            if (value < 0 || value.toChar() == '>') break
-            out.append(value.toChar())
-            if (out.length > 4096) break
+        val deadline = System.currentTimeMillis() + timeout
+        while (running && System.currentTimeMillis() < deadline) {
+            while (input.available() > 0) {
+                val value = input.read()
+                if (value < 0 || value.toChar() == '>') return out.toString()
+                out.append(value.toChar())
+                if (out.length > 4096) return out.toString()
+            }
+            Thread.sleep(20)
         }
+        if (out.isEmpty()) throw IOException("Тайм-аут ответа на команду $text")
         return out.toString()
     }
-
     fun disconnect() {
         running = false
         try { socket?.close() } catch (_: IOException) {}
