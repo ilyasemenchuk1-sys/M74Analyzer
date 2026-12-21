@@ -1,6 +1,7 @@
 package com.m74analyzer
 
 import android.net.Uri
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -40,6 +41,7 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun M74App(load: (Uri) -> Firmware?) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     var first by remember { mutableStateOf<Firmware?>(null) }
     var second by remember { mutableStateOf<Firmware?>(null) }
     var status by remember { mutableStateOf("Загрузите BIN-файл для начала анализа") }
@@ -134,6 +136,15 @@ private fun M74App(load: (Uri) -> Firmware?) {
                             }, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
                             Text("ГРУППЫ ОТЛИЧИЙ", color = accent)
                             Text(differenceRangesReport(a, b), fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 16.sp)
+                            Button(onClick = {
+                                val report = buildComparisonReport(first!!, second!!)
+                                val intent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_SUBJECT, "M74 Analyzer — сравнение прошивок")
+                                    putExtra(Intent.EXTRA_TEXT, report)
+                                }
+                                context.startActivity(Intent.createChooser(intent, "Сохранить или отправить отчёт"))
+                            }) { Text("Экспортировать отчёт") }
                         }
                     }
                 }
@@ -141,6 +152,36 @@ private fun M74App(load: (Uri) -> Firmware?) {
             Text(status, color = Color.LightGray, fontSize = 12.sp)
             Text("Важно: программа пока только анализирует файлы. Она не определяет автоматически калибровки и не записывает прошивку в ЭБУ. Перед любыми изменениями сохраняйте оригинал.", color = Color(0xFFFFC078), fontSize = 12.sp)
         }
+    }
+}
+
+private fun buildComparisonReport(first: Firmware, second: Firmware): String {
+    val a = first.bytes
+    val b = second.bytes
+    val common = minOf(a.size, b.size)
+    val changed = (0 until common).count { a[it] != b[it] }
+    return buildString {
+        appendLine("M74 ANALYZER — ОТЧЁТ СРАВНЕНИЯ")
+        appendLine("Первый файл: ${first.name}")
+        appendLine("Размер: ${a.size} байт")
+        appendLine("CRC32: ${crc32(a)}")
+        appendLine("SHA-256: ${sha256(a)}")
+        appendLine()
+        appendLine("Второй файл: ${second.name}")
+        appendLine("Размер: ${b.size} байт")
+        appendLine("CRC32: ${crc32(b)}")
+        appendLine("SHA-256: ${sha256(b)}")
+        appendLine()
+        appendLine("Общая длина: $common байт")
+        appendLine("Различающихся байт: $changed")
+        appendLine("Разница длины: ${b.size - a.size} байт")
+        appendLine("Маркеры первого: ${extractFirmwareMarkers(a)}")
+        appendLine("Маркеры второго: ${extractFirmwareMarkers(b)}")
+        appendLine()
+        appendLine("ГРУППЫ ОТЛИЧИЙ")
+        appendLine(differenceRangesReport(a, b))
+        appendLine()
+        appendLine("ПРИМЕЧАНИЕ: отличия не классифицированы как калибровки. Назначение адресов требует проверенной карты формата.")
     }
 }
 
