@@ -74,7 +74,7 @@ private fun M74App(load: (Uri) -> Firmware?) {
             Text("M74 ANALYZER", color = accent, fontSize = 25.sp)
             ElmDiagnostics()
             Text("Анализатор прошивок M74", color = Color.LightGray)
-            BatchFirmwareCard(batch, panel, accent) { multiPicker.launch(arrayOf("*/*")) }
+            BatchFirmwareCard(batch, panel, accent, onPick = { multiPicker.launch(arrayOf("*/*")) }, onClear = { batch = emptyList() })
             Card(colors = CardDefaults.cardColors(containerColor = panel)) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("ФАЙЛ ПРОШИВКИ", color = accent)
@@ -492,7 +492,7 @@ private fun differenceRangesReport(a: ByteArray, b: ByteArray): String {
 
 
 @Composable
-private fun BatchFirmwareCard(files: List<Firmware>, panel: Color, accent: Color, onPick: () -> Unit) {
+private fun BatchFirmwareCard(files: List<Firmware>, panel: Color, accent: Color, onPick: () -> Unit, onClear: () -> Unit) {
     var report by remember(files) { mutableStateOf<String?>(null) }
     val context = androidx.compose.ui.platform.LocalContext.current
     Card(colors = CardDefaults.cardColors(containerColor = panel), modifier = Modifier.fillMaxWidth()) {
@@ -509,7 +509,7 @@ private fun BatchFirmwareCard(files: List<Firmware>, panel: Color, accent: Color
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = { report = buildBatchReport(files) }) { Text("Сравнить весь пакет") }
                     OutlinedButton(onClick = { report = null }) { Text("Очистить отчёт") }
-                    OutlinedButton(onClick = { report = null }) { Text("Очистить список") }
+                    OutlinedButton(onClick = { report = null; onClear() }) { Text("Очистить список") }
                 }
                 report?.let { output ->
                     Text(output, fontFamily = FontFamily.Monospace, fontSize = 10.sp, lineHeight = 14.sp)
@@ -579,6 +579,7 @@ private fun buildContextWindowReport(first: Firmware, second: Firmware, aOffset:
         val end = (center + radius + 1).coerceAtMost(bytes.size)
         return start to bytes.copyOfRange(start, end)
     }
+    if (aOffset !in first.bytes.indices || bOffset !in second.bytes.indices) return "Один из адресов находится за пределами соответствующего BIN."
     val (aStart, a) = window(first.bytes, aOffset)
     val (bStart, b) = window(second.bytes, bOffset)
     val common = minOf(a.size, b.size)
