@@ -14,6 +14,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
@@ -78,7 +79,6 @@ private fun scanCalibrationCandidates(bytes: ByteArray): List<MapCandidate> {
                     val high = percentile(sorted, 0.95)
                     val span = high - low
 
-                    // Reject nearly constant blocks and blocks dominated by extreme/noisy values.
                     if (span >= if (width == 1) 8 else 16) {
                         val inRange = values.count { it in low..high }
                         val coverage = inRange.toDouble() / cells
@@ -88,27 +88,15 @@ private fun scanCalibrationCandidates(bytes: ByteArray): List<MapCandidate> {
                             for (r in 0 until dimension) {
                                 for (c in 0 until dimension) {
                                     val i = r * dimension + c
-                                    if (c + 1 < dimension) {
-                                        horizontalDeltas.add(abs(values[i] - values[i + 1]))
-                                    }
-                                    if (r + 1 < dimension) {
-                                        verticalDeltas.add(abs(values[i] - values[i + dimension]))
-                                    }
+                                    if (c + 1 < dimension) horizontalDeltas.add(abs(values[i] - values[i + 1]))
+                                    if (r + 1 < dimension) verticalDeltas.add(abs(values[i] - values[i + dimension]))
                                 }
                             }
-
                             val h = (1.0 - median(horizontalDeltas) / span.toDouble()).coerceIn(0.0, 1.0)
                             val v = (1.0 - median(verticalDeltas) / span.toDouble()).coerceIn(0.0, 1.0)
                             val score = (h * 0.5 + v * 0.5) * coverage
-
-                            // Require continuity in both axes; a single smooth direction is insufficient.
                             if (h >= 0.35 && v >= 0.35 && score >= 0.55) {
-                                found.add(
-                                    MapCandidate(
-                                        offset, width, dimension, bigEndian, score,
-                                        h, v, low, high
-                                    )
-                                )
+                                found.add(MapCandidate(offset, width, dimension, bigEndian, score, h, v, low, high))
                             }
                         }
                     }
@@ -118,7 +106,6 @@ private fun scanCalibrationCandidates(bytes: ByteArray): List<MapCandidate> {
         }
     }
 
-    // Keep the strongest representative when nearby windows describe the same byte region.
     val deduplicated = ArrayList<MapCandidate>()
     for (candidate in found.sortedByDescending { it.score }) {
         val overlaps = deduplicated.any { kept ->
@@ -133,38 +120,75 @@ private fun scanCalibrationCandidates(bytes: ByteArray): List<MapCandidate> {
     return deduplicated
 }
 
+private fun candidateReport(first: ByteArray, second: ByteArray?): String {
+    val primary = scanCalibrationCandidates(first)
+    if (primary.isEmpty()) return "Кандидаты, прошедшие усиленные фильтры, не найдены."
+
+    return buildString {
+        appendLine("ПЕРВАЯ ПРОШИВКА — ${primary.size} кандидатов")
+        primary.forEachIndexed { i, item ->
+            appendLine(
+                "%02d  0x%06X  %dx%d  %d-бит  %s  score %.2f  Г %.2f / В %.2f  P5..P95 %d..%d".format(
+                    i + 1, item.offset, item.dimension, item.dimension, item.width * 8,
+                    if (item.bigEndian) "BE" else "LE", item.score,
+                    item.horizontal, item.vertical, item.low, item.high
+                )
+            )
+        }
+
+        if (second == null) {
+            appendLine()
+            append("Загрузи второй BIN, чтобы сопоставить кандидатов между версиями.")
+        } else {
+            val other = scanCalibrationCandidates(second)
+            appendLine()
+            appendLine("СОПОСТАВЛЕНИЕ СО ВТОРОЙ ПРОШИВКОЙ")
+            appendLine("Во второй прошивке найдено кандидатов: ${other.size}")
+            var matched = 0
+            primary.forEach { a ->
+                val b = other
+                    .filter { it.width == a.width && it.dimension == a.dimension && it.bigEndian == a.bigEndian }
+                    .minByOrNull { abs(it.offset - a.offset) }
+                    ?.takeIf { abs(it.offset - a.offset) <= max(a.byteCount, 256) }
+                if (b == null) {
+                    appendLine("0x%06X  совпадение не найдено".format(a.offset))
+                } else {
+                    matched++
+                    appendLine(
+                        "0x%06X → 0x%06X  P5..P95 %d..%d → %d..%d  Δ score %+.2f".format(
+                            a.offset, b.offset, a.low, a.high, b.low, b.high, b.score - a.score
+                        )
+                    )
+                }
+            }
+            appendLine("Сопоставлено: $matched из ${primary.size}")
+            appendLine("Смещения и статистические показатели не подтверждают назначение участка. Это только ориентир для дальнейшего анализа.")
+        }
+    }.trimEnd()
+}
+
 @Composable
-internal fun CalibrationCandidateCard(bytes: ByteArray, panel: Color, accent: Color) {
-    var report by remember(bytes) { mutableStateOf<String?>(null) }
+internal fun CalibrationCandidateCard(
+    bytes: ByteArray,
+    panel: Color,
+    accent: Color,
+    secondBytes: ByteArray? = null
+) {
+    var report by remember(bytes, secondBytes) { mutableStateOf<String?>(null) }
     Card(
         colors = CardDefaults.cardColors(containerColor = panel),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(
-            Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Text("ПОИСК КАНДИДАТОВ В ТАБЛИЦЫ", color = accent)
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("ПОИСК И СРАВНЕНИЕ КАНДИДАТОВ", color = accent)
             Text(
-                "Поиск матриц 8×8 и 16×16: 8/16 бит, LE/BE. Используются устойчивый диапазон 5–95%, медианные перепады по обеим осям и удаление близких совпадений. Оценка — эвристика, не вероятность и не подтверждение карты.",
-                color = Color(0xFFFFC078),
-                fontSize = 11.sp
+                "Поиск матриц 8×8 и 16×16: 8/16 бит, LE/BE. Сопоставление учитывает размерность, разрядность, порядок байтов и близость смещений. Score — эвристика, не вероятность и не подтверждение карты.",
+                color = Color(0xFFFFC078), fontSize = 11.sp
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = {
-                    val candidates = scanCalibrationCandidates(bytes)
-                    report = if (candidates.isEmpty()) {
-                        "Кандидаты, прошедшие усиленные фильтры, не найдены."
-                    } else {
-                        candidates.mapIndexed { i, item ->
-                            "%02d  0x%06X  %dx%d  %d-бит  %s  оценка %.2f (Г %.2f / В %.2f)  P5..P95 %d..%d".format(
-                                i + 1, item.offset, item.dimension, item.dimension,
-                                item.width * 8, if (item.bigEndian) "BE" else "LE",
-                                item.score, item.horizontal, item.vertical, item.low, item.high
-                            )
-                        }.joinToString("\n")
-                    }
-                }) { Text("Найти кандидаты") }
+                Button(onClick = { report = candidateReport(bytes, secondBytes) }) {
+                    Text("Анализировать кандидаты")
+                }
             }
             report?.let {
                 Text(it, fontFamily = FontFamily.Monospace, fontSize = 10.sp, lineHeight = 15.sp)
