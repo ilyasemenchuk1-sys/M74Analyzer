@@ -88,6 +88,7 @@ private fun M74App(load: (Uri) -> Firmware?) {
                     }
                 }
                 RawDataViewer(first!!.bytes, panel, accent)
+                FirmwareEditor(first!!.bytes, panel, accent)
                 Card(colors = CardDefaults.cardColors(containerColor = panel)) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("СТРУКТУРА ФАЙЛА", color = accent)
