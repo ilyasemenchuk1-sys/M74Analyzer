@@ -84,14 +84,14 @@ private fun xc2765ReferenceReport(files: List<Firmware>, hitsByFile: Map<String,
     appendLine("M74 ANALYZER — ПОИСК ЛИТЕРАЛЬНЫХ ССЫЛОК XC2765X")
     appendLine("Целевая область BIN: 0x%06X–0x%06X".format(TARGET_START, TARGET_END))
     appendLine("Проверяемое отображение: адрес Flash = 0xC00000 + смещение BIN.")
-    appendLine("Процессор M74: Infineon XC2765X / семейство XC2000, архитектура C166.")
+    appendLine("Процессор M74: Infineon XC2765X / семейство XC2000, ядро C166S V2.")
     appendLine("Это поиск байтовых представлений адресов, а не дизассемблирование инструкций.")
     appendLine()
 
     for (file in files) {
         val hits = hitsByFile[file.name].orEmpty()
         appendLine("${file.name} • размер ${file.bytes.size} байт • совпадений: ${hits.size}")
-        if (file.bytes.size != 0xD0000) {
+        if (file.bytes.size != 0xC0000 && file.bytes.size != 0xD0000) {
             appendLine("  ПРЕДУПРЕЖДЕНИЕ: размер не равен 0xD0000; отображение C00000 + offset требует проверки.")
         }
         if (hits.isEmpty()) {
@@ -115,7 +115,7 @@ private fun xc2765ReferenceReport(files: List<Firmware>, hitsByFile: Map<String,
     appendLine("КАК ЧИТАТЬ РЕЗУЛЬТАТ")
     appendLine("Совпадение может быть адресной константой, частью инструкции, таблицей данных или случайной последовательностью.")
     appendLine("Отсутствие совпадений не исключает ссылку: адрес может формироваться из частей, через регистры или относительную адресацию.")
-    appendLine("Следующий уровень проверки — дизассемблирование XC16/C166 с правильной точкой входа и границами кода.")
+    appendLine("Следующий уровень проверки — декодирование инструкций C166S V2 с правильной точкой входа и границами кода.")
     appendLine("BIN не изменяются. Калибровочные значения и файл для записи не создаются.")
 }
 
@@ -174,7 +174,7 @@ internal fun Xc2765ReferenceScanCard(files: List<Firmware>, panel: Color, accent
                 ) { Text("Экспортировать отчёт") }
             }
             Text(
-                "Важно: совпадение адреса не является доказанной ссылкой из кода. Для подтверждения требуется дизассемблирование XC16/C166.",
+                "Важно: совпадение адреса не является доказанной ссылкой из кода. Для подтверждения требуется декодирование инструкций C166S V2.",
                 color = Color(0xFFFFC078),
                 fontSize = 11.sp
             )
