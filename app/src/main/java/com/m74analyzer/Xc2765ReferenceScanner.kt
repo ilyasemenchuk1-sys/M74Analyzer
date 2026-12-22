@@ -26,7 +26,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.util.Locale
 
 private const val XC2765_FLASH_BASE = 0xC00000
 private const val TARGET_START = 0x08A240
@@ -131,7 +130,7 @@ internal fun Xc2765ReferenceScanCard(files: List<Firmware>, panel: Color, accent
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("ПОИСК ССЫЛОК НА СТРУКТУРЫ (XC2765X)", color = accent)
             Text(
-                "Ищет в шести BIN буквальные представления адресов области 0x08A240–0x08A2CF с учётом базового адреса Flash.",
+                "Ищет в загруженных BIN буквальные представления адресов области 0x08A240–0x08A2CF с учётом базового адреса Flash.",
                 color = Color.LightGray,
                 fontSize = 12.sp
             )
