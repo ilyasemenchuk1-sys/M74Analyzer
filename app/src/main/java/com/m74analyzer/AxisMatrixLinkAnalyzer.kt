@@ -203,7 +203,7 @@ internal fun AxisMatrixLinkCard(files: List<Firmware>, panel: Color, accent: Col
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (error: Exception) {
-                        report = "АНАЛИЗ НЕ ЗАВЕРШЁН\\nПричина: ${error::class.java.simpleName}: ${error.message ?: \"нет подробностей\"}\\nИсходные BIN не изменены."
+                        report = "АНАЛИЗ НЕ ЗАВЕРШЁН\nПричина: ${error::class.java.simpleName}: ${error.message ?: "нет подробностей"}\nИсходные BIN не изменены."
                     } finally {
                         scanning = false
                     }
