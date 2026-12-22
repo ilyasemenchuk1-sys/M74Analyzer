@@ -72,6 +72,25 @@ private fun M74App(load: (Uri) -> Firmware?) {
     MaterialTheme(colorScheme = darkColorScheme(primary = accent, background = bg, surface = panel)) {
         Column(Modifier.fillMaxSize().background(bg).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("M74 ANALYZER", color = accent, fontSize = 25.sp)
+            Card(colors = CardDefaults.cardColors(containerColor = panel), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("ОБНОВЛЕНИЕ ПРОГРАММЫ", color = accent)
+                    Text("Проверить новые сборки M74 Analyzer и открыть страницу загрузки APK.", color = Color.LightGray, fontSize = 12.sp)
+                    Button(
+                        onClick = {
+                            val updateIntent = Intent(
+                                Intent.ACTION_VIEW,
+                                Uri.parse("https://github.com/ilyasemenchuk1-sys/M74Analyzer/actions")
+                            )
+                            context.startActivity(updateIntent)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Проверить обновления")
+                    }
+                    Text("Для скачивания сборки потребуется вход в GitHub и доступ к репозиторию.", color = Color(0xFFFFC078), fontSize = 11.sp)
+                }
+            }
             ElmDiagnostics()
             Text("Анализатор прошивок M74", color = Color.LightGray)
             BatchFirmwareCard(batch, panel, accent, onPick = { multiPicker.launch(arrayOf("*/*")) }, onClear = { batch = emptyList() })
