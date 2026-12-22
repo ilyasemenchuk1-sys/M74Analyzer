@@ -22,6 +22,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -80,7 +81,8 @@ private fun linkedAxes(bytes: ByteArray): List<LinkedAxis> {
                 values.zipWithNext().all { it.second - it.first == 17 }
             val suspiciousFullRange = width == 2 && span > 50000 && values.count { it > 60000 } >= 2
             if (monotonic >= 0.875 && equal <= 1 && distinct >= count - 2 &&
-                span >= (if (width == 1) 8 else 64) && !obviousRamp && !suspiciousFullRange) {
+                span >= (if (width == 1) 8 else 64) && !obviousRamp && !suspiciousFullRange &&
+                result.size < 240) {
                 result.add(LinkedAxis(offset, width, count, big, up >= down, values))
             }
             offset += width
@@ -192,12 +194,19 @@ internal fun AxisMatrixLinkCard(files: List<Firmware>, panel: Color, accent: Col
                 scanning = true
                 report = "Идёт поиск связей…"
                 scope.launch {
-                    val result = withContext(Dispatchers.Default) {
-                        val relations = findAxisMatrixRelations(files)
-                        axisMatrixReport(files, relations)
+                    try {
+                        val result = withContext(Dispatchers.Default) {
+                            val relations = findAxisMatrixRelations(files)
+                            axisMatrixReport(files, relations)
+                        }
+                        report = result
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        report = "АНАЛИЗ НЕ ЗАВЕРШЁН\\nПричина: ${error::class.java.simpleName}: ${error.message ?: \"нет подробностей\"}\\nИсходные BIN не изменены."
+                    } finally {
+                        scanning = false
                     }
-                    report = result
-                    scanning = false
                 }
             }, modifier = Modifier.fillMaxWidth()) { Text(if (scanning) "Анализ…" else "Найти связи осей и матриц") }
             report?.let { output ->
