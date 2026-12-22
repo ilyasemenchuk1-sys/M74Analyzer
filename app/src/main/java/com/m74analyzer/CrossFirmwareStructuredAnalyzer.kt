@@ -24,33 +24,35 @@ private fun structuredValue(data:ByteArray,pos:Int,width:Int,little:Boolean):Lon
 
 private fun structuredRuns(data:ByteArray,start:Int,end:Int):List<StructuredRun> {
     val result=mutableListOf<StructuredRun>()
-    // 8-bit values have no byte order; scan them once. 16-bit values are checked in both byte orders.
-    for(width in listOf(1,2)) for(little in (if(width==1) listOf(true) else listOf(true,false))) {
-        var p=start
-        while(p+width*5<=end) {
-            val first=structuredValue(data,p,width,little)
-            val second=structuredValue(data,p+width,width,little)
-            val step=second-first
-            val limit=if(width==1) 32L else 2048L
-            if(step==0L || kotlin.math.abs(step)>limit) { p++; continue }
-            var count=2
-            var previous=second
-            while(p+(count+1)*width<=end && count<48) {
-                val current=structuredValue(data,p+count*width,width,little)
-                if(current-previous!=step) break
-                previous=current
-                count++
-            }
-            if(count>=5) {
-                val candidateEnd = p + count * width
-                // Keep every reported run wholly inside the requested half-open window and file.
-                if(candidateEnd <= end && candidateEnd <= data.size) {
-                    result.add(StructuredRun(p,width,if(little)"LE" else "BE",step,count))
-                    p = candidateEnd
-                } else {
-                    p++
+    val safeStart=start.coerceAtLeast(0)
+    val safeEnd=end.coerceAtMost(data.size)
+    if(safeEnd-safeStart<5) return emptyList()
+    for(width in listOf(1,2)) {
+        val byteOrders=if(width==1) listOf(true) else listOf(true,false)
+        for(little in byteOrders) {
+            var p=safeStart
+            while(p.toLong()+width*5L<=safeEnd.toLong()) {
+                val first=structuredValue(data,p,width,little)
+                val second=structuredValue(data,p+width,width,little)
+                val step=second-first
+                val limit=if(width==1) 32L else 2048L
+                if(step==0L || kotlin.math.abs(step)>limit) { p++; continue }
+                var count=2
+                var previous=second
+                while(p.toLong()+(count+1L)*width<=safeEnd.toLong() && count<48) {
+                    val current=structuredValue(data,p+count*width,width,little)
+                    if(current-previous!=step) break
+                    previous=current
+                    count++
                 }
-            } else p++
+                if(count>=5) {
+                    val candidateEnd=p.toLong()+count.toLong()*width
+                    if(candidateEnd<=safeEnd.toLong() && candidateEnd<=data.size.toLong()) {
+                        result.add(StructuredRun(p,width,if(little) "LE" else "BE",step,count))
+                        p=candidateEnd.toInt()
+                    } else p++
+                } else p++
+            }
         }
     }
     return result.distinctBy { "${it.offset}:${it.width}:${it.endian}:${it.step}:${it.count}" }
@@ -120,7 +122,8 @@ private fun crossStructuredReport(files:List<Firmware>):String {
         appendLine()
         appendLine("4. ИНТЕРПРЕТАЦИЯ")
         appendLine("Совпадение окна между версиями подтверждает только неизменность байтов, а не назначение данных.")
-        appendLine("Каждый ряд выводится с конечным адресом; конечный адрес обязан оставаться внутри окна 0x08A240–0x08A2CF.")\n        appendLine("8-битные ряды выводятся один раз: LE/BE для одного байта не различаются.")\n        appendLine("Каждый ряд выводится с конечным адресом; конечный адрес обязан оставаться внутри окна 0x08A240–0x08A2CF.")
+        appendLine("Каждый ряд выводится с конечным адресом; конечный адрес обязан оставаться внутри окна 0x08A240–0x08A2CF.")
+        appendLine("8-битные ряды выводятся один раз: LE/BE для одного байта не различаются.")
         appendLine("8-битные ряды выводятся один раз: LE/BE для одного байта не различаются.")
         appendLine("Ряды с постоянным шагом могут быть осями, индексами, константами или частью кода.")
         appendLine("Повтор фрагмента внутри BIN может указывать на копию данных, шаблон или совпадение; это не доказательство карты.")
