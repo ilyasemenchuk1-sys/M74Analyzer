@@ -110,14 +110,25 @@ private fun scanCalibrationCandidates(bytes: ByteArray): List<MapCandidate> {
             }
         }
     }
+    // Merge duplicate windows even when the detector found the same byte region
+    // using a different matrix dimension or 16-bit byte order.
     val deduplicated = ArrayList<MapCandidate>()
     for (candidate in found.sortedByDescending { it.score }) {
-        val overlaps = deduplicated.any { kept ->
-            kept.width == candidate.width && kept.dimension == candidate.dimension &&
-                kept.bigEndian == candidate.bigEndian &&
-                abs(kept.offset - candidate.offset) < candidate.byteCount / 2
+        val candidateEnd = candidate.offset + candidate.byteCount
+        val duplicate = deduplicated.any { kept ->
+            if (kept.width != candidate.width) {
+                false
+            } else {
+                val keptEnd = kept.offset + kept.byteCount
+                val overlap = (minOf(keptEnd, candidateEnd) - max(kept.offset, candidate.offset)).coerceAtLeast(0)
+                val smallerSize = minOf(kept.byteCount, candidate.byteCount)
+                val overlapRatio = if (smallerSize == 0) 0.0 else overlap.toDouble() / smallerSize
+                // Suppress windows when more than half of the smaller region overlaps;
+                // this also catches the scanner's 16-byte shifted windows.
+                overlapRatio > 0.50
+            }
         }
-        if (!overlaps) deduplicated.add(candidate)
+        if (!duplicate) deduplicated.add(candidate)
         if (deduplicated.size >= 12) break
     }
     return deduplicated
