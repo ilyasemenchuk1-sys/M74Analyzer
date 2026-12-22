@@ -125,7 +125,7 @@ private fun scanCalibrationCandidates(bytes: ByteArray): List<MapCandidate> {
                 val overlapRatio = if (smallerSize == 0) 0.0 else overlap.toDouble() / smallerSize
                 // Require near-total containment of the smaller window: adjacent
                 // tables are retained, while shifted/alternate interpretations collapse.
-                overlapRatio >= 0.90
+                overlapRatio > 0.50
             }
         }
         if (!duplicate) deduplicated.add(candidate)
