@@ -23,39 +23,26 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private data class RegionWindow(
-    val fileA: String,
-    val fileB: String,
-    val start: Int,
-    val length: Int,
-    val rows: Int,
-    val columns: Int,
-    val cellBytes: Int,
-    val changed: Int
+    val fileA: String, val fileB: String, val start: Int, val length: Int,
+    val rows: Int, val columns: Int, val cellBytes: Int, val changed: Int
 ) {
     val end: Int get() = start + length
 }
 
 private data class PairRegion(
-    val fileA: String,
-    val fileB: String,
-    val start: Int,
-    val end: Int,
-    val cellBytes: Int,
-    val formats: Set<String>,
-    val windows: Int,
-    val maxChanged: Int
+    val fileA: String, val fileB: String, val start: Int, val end: Int,
+    val cellBytes: Int, val formats: Set<String>, val windows: Int,
+    val maxChanged: Int, val windowLength: Int
 )
 
 private data class MergedRegion(
-    val start: Int,
-    val end: Int,
-    val cellBytes: Int,
-    val formats: Set<String>,
-    val files: Set<String>,
-    val pairs: Set<String>,
-    val maxChanged: Int,
-    val windows: Int
+    val start: Int, val end: Int, val cellBytes: Int, val formats: Set<String>,
+    val files: Set<String>, val pairs: Set<String>, val maxChanged: Int,
+    val windows: Int, val windowLength: Int
 )
+
+private const val MAX_CANDIDATES = 100_000
+private const val MAX_REPORTED_REGIONS = 300
 
 private fun scanRegionWindows(files: List<Firmware>): Pair<List<RegionWindow>, Boolean> {
     val shapes = listOf(
@@ -63,7 +50,6 @@ private fun scanRegionWindows(files: List<Firmware>): Pair<List<RegionWindow>, B
         Triple(8, 8, 2), Triple(8, 16, 2), Triple(16, 16, 2)
     )
     val found = ArrayList<RegionWindow>()
-    val maxCandidates = 6000
     var truncated = false
     for (ai in 0 until files.lastIndex) {
         val a = files[ai]
@@ -92,11 +78,9 @@ private fun scanRegionWindows(files: List<Firmware>): Pair<List<RegionWindow>, B
                         i++
                     }
                     if (changed <= maxChanges && i == length && diversity >= 16 && fill <= length * 3 / 5) {
-                        found.add(RegionWindow(a.name, b.name, offset, length, rows, columns, cellBytes, changed))
-                        if (found.size >= maxCandidates) {
-                            truncated = true
-                            return Pair(found, truncated)
-                        }
+                        if (found.size < MAX_CANDIDATES) {
+                            found.add(RegionWindow(a.name, b.name, offset, length, rows, columns, cellBytes, changed))
+                        } else truncated = true
                     }
                     offset += 16
                 }
@@ -112,69 +96,72 @@ private fun overlapEnough(aStart: Int, aEnd: Int, bStart: Int, bEnd: Int): Boole
     return overlap > 0 && overlap * 2 >= smaller
 }
 
-private fun mergeFirmwareRegions(windows: List<RegionWindow>): List<MergedRegion> {
-    val pairRegions = ArrayList<PairRegion>()
-    val byPairAndWidth = windows.groupBy { Triple(it.fileA, it.fileB, it.cellBytes) }
-    for ((_, items) in byPairAndWidth) {
+private fun shareFile(a: PairRegion, b: PairRegion): Boolean =
+    a.fileA == b.fileA || a.fileA == b.fileB || a.fileB == b.fileA || a.fileB == b.fileB
+
+private fun pairRegions(windows: List<RegionWindow>): List<PairRegion> {
+    val result = ArrayList<PairRegion>()
+    val groups = windows.groupBy { listOf(it.fileA, it.fileB, it.cellBytes.toString(), it.rows.toString(), it.columns.toString()) }
+    for ((_, items) in groups) {
         val sorted = items.sortedBy { it.start }
+        val length = sorted.first().length
         var cluster = ArrayList<RegionWindow>()
         fun flush() {
             if (cluster.isEmpty()) return
-            pairRegions.add(
-                PairRegion(
-                    cluster.first().fileA, cluster.first().fileB,
-                    cluster.minOf { it.start }, cluster.maxOf { it.end },
-                    cluster.first().cellBytes,
-                    cluster.map { "${it.rows}×${it.columns}/${it.cellBytes * 8}-бит" }.toSet(),
-                    cluster.size, cluster.maxOf { it.changed }
-                )
-            )
+            result.add(PairRegion(
+                cluster.first().fileA, cluster.first().fileB,
+                cluster.minOf { it.start }, cluster.maxOf { it.end },
+                cluster.first().cellBytes,
+                cluster.map { "${it.rows}×${it.columns}/${it.cellBytes * 8}-бит" }.toSet(),
+                cluster.size, cluster.maxOf { it.changed }, length
+            ))
             cluster = ArrayList()
         }
+        var anchorStart = -1
         for (item in sorted) {
             if (cluster.isEmpty()) {
-                cluster.add(item)
+                cluster.add(item); anchorStart = item.start
             } else {
-                val currentStart = cluster.minOf { it.start }
                 val currentEnd = cluster.maxOf { it.end }
-                if (overlapEnough(currentStart, currentEnd, item.start, item.end)) cluster.add(item)
-                else { flush(); cluster.add(item) }
+                val boundedSpan = maxOf(currentEnd, item.end) - anchorStart <= length * 2
+                val anchoredOverlap = overlapEnough(anchorStart, anchorStart + length, item.start, item.end)
+                if (boundedSpan && anchoredOverlap) cluster.add(item)
+                else { flush(); cluster.add(item); anchorStart = item.start }
             }
         }
         flush()
     }
+    return result
+}
 
-    val parent = IntArray(pairRegions.size) { it }
-    fun root(value: Int): Int {
-        var x = value
-        while (parent[x] != x) {
-            parent[x] = parent[parent[x]]
-            x = parent[x]
+private fun mergeFirmwareRegions(windows: List<RegionWindow>): List<MergedRegion> {
+    val candidates = pairRegions(windows).sortedWith(compareBy<PairRegion> { it.cellBytes }.thenBy { it.start })
+    val clusters = ArrayList<MutableList<PairRegion>>()
+    for (candidate in candidates) {
+        val target = clusters.firstOrNull { cluster ->
+            val sameWidth = cluster.first().cellBytes == candidate.cellBytes
+            val shares = cluster.any { shareFile(it, candidate) }
+            val overlapsAll = cluster.all { overlapEnough(it.start, it.end, candidate.start, candidate.end) }
+            val newStart = minOf(candidate.start, cluster.minOf { it.start })
+            val newEnd = maxOf(candidate.end, cluster.maxOf { it.end })
+            val spanLimit = maxOf(candidate.windowLength, cluster.maxOf { it.windowLength }) * 2
+            sameWidth && shares && overlapsAll && newEnd - newStart <= spanLimit
         }
-        return x
+        if (target == null) clusters.add(mutableListOf(candidate)) else target.add(candidate)
     }
-    for (i in pairRegions.indices) for (j in i + 1 until pairRegions.size) {
-        val a = pairRegions[i]
-        val b = pairRegions[j]
-        if (a.cellBytes != b.cellBytes) continue
-        val shareFile = a.fileA == b.fileA || a.fileA == b.fileB || a.fileB == b.fileA || a.fileB == b.fileB
-        if (shareFile && overlapEnough(a.start, a.end, b.start, b.end)) {
-            val ri = root(i); val rj = root(j)
-            if (ri != rj) parent[rj] = ri
-        }
-    }
-    return pairRegions.indices.groupBy { root(it) }.values.map { indexes ->
-        val members = indexes.map { pairRegions[it] }
+    return clusters.map { members ->
         MergedRegion(
             members.minOf { it.start }, members.maxOf { it.end }, members.first().cellBytes,
             members.flatMap { it.formats }.toSet(),
             members.flatMap { listOf(it.fileA, it.fileB) }.toSet(),
             members.map { it.fileA + " ↔ " + it.fileB }.toSet(),
-            members.maxOf { it.maxChanged }, members.sumOf { it.windows }
+            members.maxOf { it.maxChanged }, members.sumOf { it.windows },
+            members.maxOf { it.windowLength }
         )
     }.sortedWith(
-        compareByDescending<MergedRegion> { it.files.size }
-            .thenByDescending { it.pairs.size }
+        compareByDescending<MergedRegion> { it.pairs.size }
+            .thenByDescending { it.files.size }
+            .thenByDescending { it.windows }
             .thenBy { it.start }
     )
 }
@@ -182,26 +169,35 @@ private fun mergeFirmwareRegions(windows: List<RegionWindow>): List<MergedRegion
 private fun regionMergerReport(files: List<Firmware>, windows: List<RegionWindow>, truncated: Boolean): String {
     val regions = mergeFirmwareRegions(windows)
     return buildString {
-        appendLine("M74 ANALYZER — ОБЪЕДИНЁННЫЕ ОБЛАСТИ ПРОШИВОК")
+        appendLine("M74 ANALYZER — ОБЪЕДИНЁННЫЕ ОБЛАСТИ ПРОШИВОК (УТОЧНЁННЫЙ АЛГОРИТМ)")
         appendLine("Исходных BIN: ${files.size}; попарных сравнений: ${files.size * (files.size - 1) / 2}")
         appendLine("Найдено окон-кандидатов: ${windows.size}")
         appendLine("Объединённых областей: ${regions.size}")
-        if (truncated) appendLine("ВНИМАНИЕ: достигнут предел 6000 окон; результаты могут быть неполными.")
-        appendLine("Объединение выполняется по перекрытию адресных интервалов, общему файлу и ширине ячейки.")
+        if (truncated) appendLine("ВНИМАНИЕ: достигнут защитный предел ${MAX_CANDIDATES} окон; результаты могут быть неполными.")
+        appendLine("Окна сначала группируются отдельно по паре BIN и формату; цепочное объединение ограничено.")
+        appendLine("Межфайловые группы требуют общего файла и пересечения с каждым участником группы.")
         appendLine()
-        for ((index, region) in regions.withIndex()) {
+        for ((index, region) in regions.take(MAX_REPORTED_REGIONS).withIndex()) {
+            val support = when {
+                region.pairs.size >= 4 && region.files.size >= 4 -> "повышенная структурная поддержка"
+                region.pairs.size >= 2 && region.files.size >= 3 -> "средняя структурная поддержка"
+                else -> "ограниченная структурная поддержка"
+            }
             appendLine("#${index + 1} 0x${region.start.toString(16).uppercase().padStart(6, '0')}–0x${(region.end - 1).toString(16).uppercase().padStart(6, '0')}")
-            appendLine("  Длина объединённого участка: ${region.end - region.start} байт; ${region.cellBytes * 8}-битные ячейки")
-            appendLine("  Форматы окон: ${region.formats.sorted().joinToString(", ")}")
-            appendLine("  Найдено в прошивках: ${region.files.size} из ${files.size}")
-            appendLine("  Совпавших пар: ${region.pairs.size}; максимум отличий в исходном окне: ${region.maxChanged}")
+            appendLine("  Длина: ${region.end - region.start} байт; ширина ячейки: ${region.cellBytes * 8} бит")
+            appendLine("  Форматы: ${region.formats.sorted().joinToString(", ")}")
+            appendLine("  Прошивок: ${region.files.size}/${files.size}; пар: ${region.pairs.size}; окон: ${region.windows}")
+            appendLine("  Максимум отличий в исходном окне: ${region.maxChanged}")
+            appendLine("  Оценка приоритета: $support (эвристика, не вероятность)")
             appendLine("  Файлы: ${region.files.sorted().joinToString(", ")}")
         }
+        if (regions.size > MAX_REPORTED_REGIONS) appendLine("Показаны первые ${MAX_REPORTED_REGIONS} из ${regions.size} областей; экспорт отчёта содержит тот же ограниченный список.")
         appendLine()
         appendLine("ОГРАНИЧЕНИЯ")
-        appendLine("Перекрытие объединяет близкие окна в один адресный регион, но не доказывает общую функциональную принадлежность.")
-        appendLine("Охват файла означает, что он участвовал хотя бы в одном совпадении внутри региона; это не подтверждает совпадение каждого байта всего объединённого интервала.")
-        appendLine("Разные ширины ячеек не объединяются. Группы могут включать код, константы и служебные данные.")
+        appendLine("Области не склеиваются только из-за цепочки соседних перекрытий: размер кластера ограничен, а межпарное пересечение проверяется со всеми участниками.")
+        appendLine("Охват файла не означает совпадение каждого байта всего интервала.")
+        appendLine("Приоритет — прозрачная эвристика по числу файлов и пар, а не вероятность наличия калибровки.")
+        appendLine("Группа может содержать код, константы и служебные данные. Для подтверждения карты нужны оси, размерность, масштаб и ссылки из кода.")
         appendLine("Исходные BIN не изменяются; файл прошивки для записи не создаётся.")
     }
 }
@@ -215,13 +211,13 @@ internal fun FirmwareRegionMergerCard(files: List<Firmware>, panel: Color, accen
     Card(colors = CardDefaults.cardColors(containerColor = panel), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("ОБЪЕДИНЁННЫЕ ОБЛАСТИ ПРОШИВОК", color = accent)
-            Text("Схлопывает перекрывающиеся окна и показывает диапазоны адресов и охват по BIN.", color = Color.LightGray, fontSize = 12.sp)
+            Text("Группирует окна по форме и паре BIN, ограничивает цепочное объединение и оценивает структурную поддержку.", color = Color.LightGray, fontSize = 12.sp)
             Text("Загружено прошивок: ${files.size}")
             Button(
                 enabled = files.size >= 2 && !scanning,
                 onClick = {
                     scanning = true
-                    report = "Поиск и объединение областей…"
+                    report = "Поиск окон и уточнённая группировка…"
                     scope.launch {
                         try {
                             val output = withContext(Dispatchers.Default) {
@@ -252,7 +248,7 @@ internal fun FirmwareRegionMergerCard(files: List<Firmware>, panel: Color, accen
                     context.startActivity(Intent.createChooser(intent, "Экспортировать отчёт"))
                 }, modifier = Modifier.fillMaxWidth()) { Text("Экспортировать отчёт") }
             }
-            Text("Объединённый регион — структурный кандидат, не подтверждённая калибровочная карта.", color = Color(0xFFFFC078), fontSize = 11.sp)
+            Text("Структурная поддержка помогает расставить приоритеты, но не подтверждает топливную или иную калибровочную карту.", color = Color(0xFFFFC078), fontSize = 11.sp)
         }
     }
 }
