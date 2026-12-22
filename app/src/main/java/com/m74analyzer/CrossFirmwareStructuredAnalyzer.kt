@@ -9,7 +9,9 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-private data class StructuredRun(val offset:Int,val width:Int,val endian:String,val step:Long,val count:Int)
+private data class StructuredRun(val offset:Int,val width:Int,val endian:String,val step:Long,val count:Int) {
+    val endExclusive: Int get() = offset + width * count
+}
 
 private fun structuredValue(data:ByteArray,pos:Int,width:Int,little:Boolean):Long {
     var value=0L
@@ -22,7 +24,7 @@ private fun structuredValue(data:ByteArray,pos:Int,width:Int,little:Boolean):Lon
 
 private fun structuredRuns(data:ByteArray,start:Int,end:Int):List<StructuredRun> {
     val result=mutableListOf<StructuredRun>()
-    for(width in listOf(1,2)) for(little in listOf(true,false)) {
+    // 8-bit values have no byte order; scan them once. 16-bit values are checked in both byte orders.\n    for(width in listOf(1,2)) for(little in (if(width==1) listOf(true) else listOf(true,false))) {
         var p=start
         while(p+width*5<=end) {
             val first=structuredValue(data,p,width,little)
@@ -68,7 +70,7 @@ private fun crossStructuredReport(files:List<Firmware>):String {
             appendLine("${fw.name}: ${w.size} байт; уникальных значений ${distinct}; 00=${zeros}; FF=${ff}")
             val runs=structuredRuns(fw.bytes,start,end).take(8)
             if(runs.isEmpty()) appendLine("  Ряды с постоянным шагом: не найдены")
-            else runs.forEach { r -> appendLine("  0x%06X: %d-bit %s, count=%d, step=%+d".format(r.offset,r.width*8,r.endian,r.count,r.step)) }
+            else runs.forEach { r -> appendLine("  0x%06X–0x%06X: %d-bit %s, count=%d, step=%+d".format(r.offset,r.endExclusive-1,r.width*8,r.endian,r.count,r.step)) }
         }
         appendLine()
         appendLine("2. ПОБАЙТОВОЕ СОПОСТАВЛЕНИЕ ОКНА")
@@ -111,7 +113,7 @@ private fun crossStructuredReport(files:List<Firmware>):String {
         appendLine()
         appendLine("4. ИНТЕРПРЕТАЦИЯ")
         appendLine("Совпадение окна между версиями подтверждает только неизменность байтов, а не назначение данных.")
-        appendLine("Ряды с постоянным шагом могут быть осями, индексами, константами или частью кода.")
+        appendLine("Каждый ряд выводится с конечным адресом; конечный адрес обязан оставаться внутри окна 0x08A240–0x08A2CF.")\n        appendLine("8-битные ряды выводятся один раз: LE/BE для одного байта не различаются.")\n        appendLine("Ряды с постоянным шагом могут быть осями, индексами, константами или частью кода.")
         appendLine("Повтор фрагмента внутри BIN может указывать на копию данных, шаблон или совпадение; это не доказательство карты.")
         appendLine("Следующий критерий подтверждения: связать найденные ряды с проверенными осями, размером таблицы, масштабом и ссылками из кода.")
     }
