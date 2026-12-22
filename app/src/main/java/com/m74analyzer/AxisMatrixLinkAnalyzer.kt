@@ -80,7 +80,7 @@ private fun linkedAxes(bytes: ByteArray): List<LinkedAxis> {
                 values.zipWithNext().all { it.second - it.first == 17 }
             val suspiciousFullRange = width == 2 && span > 50000 && values.count { it > 60000 } >= 2
             if (monotonic >= 0.875 && equal <= 1 && distinct >= count - 2 &&
-                span >= if (width == 1) 8 else 64 && !obviousRamp && !suspiciousFullRange) {
+                span >= (if (width == 1) 8 else 64) && !obviousRamp && !suspiciousFullRange) {
                 result.add(LinkedAxis(offset, width, count, big, up >= down, values))
             }
             offset += width
