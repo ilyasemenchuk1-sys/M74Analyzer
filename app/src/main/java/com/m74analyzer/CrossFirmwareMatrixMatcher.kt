@@ -106,10 +106,10 @@ private fun findSimilarMatrices(files: List<Firmware>): List<SimilarMatrix> {
     for (candidate in found.sortedWith(compareBy<SimilarMatrix> { it.changed }
         .thenByDescending { it.diversity })) {
         val duplicate = selected.any { prior ->
+            val overlap = minOf(prior.offset + prior.length, candidate.offset + candidate.length) -
+                maxOf(prior.offset, candidate.offset)
             prior.fileA == candidate.fileA && prior.fileB == candidate.fileB &&
-                kotlin.math.abs(prior.offset - candidate.offset) < minOf(prior.length, candidate.length) &&
-                prior.offset < candidate.offset + candidate.length &&
-                candidate.offset < prior.offset + prior.length
+                overlap > 0 && overlap * 2 >= minOf(prior.length, candidate.length)
         }
         if (!duplicate) selected.add(candidate)
         if (selected.size >= 100) break
