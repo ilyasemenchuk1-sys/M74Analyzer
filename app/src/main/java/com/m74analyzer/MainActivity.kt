@@ -113,6 +113,7 @@ private fun M74App(load: (Uri) -> Firmware?) {
                 }
                 CalibrationRelationCard(first!!.bytes, first!!.name, second?.bytes, second?.name, panel, accent)
                 ContextWindowCard(first!!, second, panel, accent)
+                HexDiffWindowCard(first!!, second, panel, accent)
                 OutlinedButton(onClick = { showAdvanced = !showAdvanced }, modifier = Modifier.fillMaxWidth()) {
                     Text(if (showAdvanced) "Скрыть подробный анализ ▲" else "Подробный анализ ▼")
                 }
