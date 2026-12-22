@@ -80,6 +80,7 @@ private fun M74App(load: (Uri) -> Firmware?) {
             ExactMatrixMatchCard(batch, panel, accent)
             CrossFirmwareMatrixMatcherCard(batch, panel, accent)
             FirmwareRegionMergerCard(batch, panel, accent)
+            CrossFirmwareStructuredCard(batch, panel, accent)
             AxisDetectorCard(batch, panel, accent)
             AxisMatrixLinkCard(batch, panel, accent)
             Card(colors = CardDefaults.cardColors(containerColor = panel)) {
