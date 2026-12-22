@@ -123,8 +123,8 @@ private fun scanCalibrationCandidates(bytes: ByteArray): List<MapCandidate> {
                 val overlap = (minOf(keptEnd, candidateEnd) - max(kept.offset, candidate.offset)).coerceAtLeast(0)
                 val smallerSize = minOf(kept.byteCount, candidate.byteCount)
                 val overlapRatio = if (smallerSize == 0) 0.0 else overlap.toDouble() / smallerSize
-                // Require near-total containment of the smaller window: adjacent
-                // tables are retained, while shifted/alternate interpretations collapse.
+                // Suppress windows when more than half of the smaller region overlaps;
+                // this also catches the scanner's 16-byte shifted windows.
                 overlapRatio > 0.50
             }
         }
