@@ -24,7 +24,8 @@ private fun structuredValue(data:ByteArray,pos:Int,width:Int,little:Boolean):Lon
 
 private fun structuredRuns(data:ByteArray,start:Int,end:Int):List<StructuredRun> {
     val result=mutableListOf<StructuredRun>()
-    // 8-bit values have no byte order; scan them once. 16-bit values are checked in both byte orders.\n    for(width in listOf(1,2)) for(little in (if(width==1) listOf(true) else listOf(true,false))) {
+    // 8-bit values have no byte order; scan them once. 16-bit values are checked in both byte orders.
+    for(width in listOf(1,2)) for(little in (if(width==1) listOf(true) else listOf(true,false))) {
         var p=start
         while(p+width*5<=end) {
             val first=structuredValue(data,p,width,little)
@@ -41,8 +42,14 @@ private fun structuredRuns(data:ByteArray,start:Int,end:Int):List<StructuredRun>
                 count++
             }
             if(count>=5) {
-                result.add(StructuredRun(p,width,if(little)"LE" else "BE",step,count))
-                p+=count*width
+                val candidateEnd = p + count * width
+                // Keep every reported run wholly inside the requested half-open window and file.
+                if(candidateEnd <= end && candidateEnd <= data.size) {
+                    result.add(StructuredRun(p,width,if(little)"LE" else "BE",step,count))
+                    p = candidateEnd
+                } else {
+                    p++
+                }
             } else p++
         }
     }
@@ -113,7 +120,9 @@ private fun crossStructuredReport(files:List<Firmware>):String {
         appendLine()
         appendLine("4. ИНТЕРПРЕТАЦИЯ")
         appendLine("Совпадение окна между версиями подтверждает только неизменность байтов, а не назначение данных.")
-        appendLine("Каждый ряд выводится с конечным адресом; конечный адрес обязан оставаться внутри окна 0x08A240–0x08A2CF.")\n        appendLine("8-битные ряды выводятся один раз: LE/BE для одного байта не различаются.")\n        appendLine("Ряды с постоянным шагом могут быть осями, индексами, константами или частью кода.")
+        appendLine("Каждый ряд выводится с конечным адресом; конечный адрес обязан оставаться внутри окна 0x08A240–0x08A2CF.")\n        appendLine("8-битные ряды выводятся один раз: LE/BE для одного байта не различаются.")\n        appendLine("Каждый ряд выводится с конечным адресом; конечный адрес обязан оставаться внутри окна 0x08A240–0x08A2CF.")
+        appendLine("8-битные ряды выводятся один раз: LE/BE для одного байта не различаются.")
+        appendLine("Ряды с постоянным шагом могут быть осями, индексами, константами или частью кода.")
         appendLine("Повтор фрагмента внутри BIN может указывать на копию данных, шаблон или совпадение; это не доказательство карты.")
         appendLine("Следующий критерий подтверждения: связать найденные ряды с проверенными осями, размером таблицы, масштабом и ссылками из кода.")
     }
