@@ -22,6 +22,12 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
+private fun contextDumpCrc32(bytes: ByteArray): String {
+    val crc = java.util.zip.CRC32()
+    crc.update(bytes)
+    return "%08X".format(crc.value)
+}
+
 private data class DumpPoint(val label: String, val offset: Int)
 
 private fun parseHexOffset(value: String): Int? =
@@ -38,7 +44,7 @@ private fun buildC166SContextDump(files: List<Firmware>, points: List<DumpPoint>
         appendLine("============================================================")
         appendLine("ФАЙЛ: ${fw.name}")
         appendLine("Размер: 0x${fw.bytes.size.toString(16).uppercase()} (${fw.bytes.size} байт)")
-        appendLine("CRC32: ${crc32(fw.bytes)}")
+        appendLine("CRC32: ${contextDumpCrc32(fw.bytes)}")
         points.forEach { point ->
             appendLine()
             appendLine("--- ${point.label}; центр BIN+0x%06X ---".format(point.offset))
