@@ -86,6 +86,7 @@ private fun M74App(load: (Uri) -> Firmware?) {
             AxisMatrixLinkCard(batch, panel, accent)
             Xc2765ReferenceScanCard(batch, panel, accent)
             C166SDirectTransferScanCard(batch, panel, accent)
+            C166SContextDumpCard(batch, panel, accent)
             Card(colors = CardDefaults.cardColors(containerColor = panel)) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("ФАЙЛ ПРОШИВКИ", color = accent)
